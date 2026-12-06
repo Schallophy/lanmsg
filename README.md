@@ -59,7 +59,7 @@ Windows 端需要 **WebView2 Runtime**。Windows 11 自带，绝大多数 Window
 ## 消息类型
 
 - **文字**：直接输入或粘贴。带格式的内容只保留文字部分。
-- **图片**：`Ctrl+V` 粘贴截图，或拖入图片文件。图片会出现在文字中的位置。
+- **图片**：`Ctrl+V` 粘贴截图，或拖入图片文件。图片会出现在文字中的位置。内联图片上限 4 MB，更大的请用文件方式发送。
 - **文件**：拖入文件，作为独立一条消息发送，单文件上限 200 MB。
 
 收到的图片和文件会存到本地：
@@ -104,6 +104,16 @@ INVITE=$(./bin/lanmsg-node -data /tmp/lanmsg-a -generate-invite)
 ```
 
 `LANMSG_DATA_DIR` 环境变量可以改数据目录，这样两个节点不会共用同一个数据库。
+
+`lanmsg-node` 从标准输入读指令，能驱动一段对话：
+
+```sh
+# 目标节点 id <TAB> 要发的文字
+echo "<node-id> 报错：TypeError" | ./bin/lanmsg-node -data /tmp/lanmsg-b -invite "$INVITE"
+# 发图片和文件
+echo "<node-id> img /tmp/shot.png"   | ./bin/lanmsg-node -data /tmp/lanmsg-b -invite "$INVITE"
+echo "<node-id> file /tmp/out.log"   | ./bin/lanmsg-node -data /tmp/lanmsg-b -invite "$INVITE"
+```
 
 ### 目录
 
