@@ -229,9 +229,11 @@ function renderMessage(msg) {
         };
         wrap.appendChild(img);
       } else {
-        const missing = document.createElement("span");
-        missing.textContent = "[图片]";
-        wrap.appendChild(missing);
+        // The token does not match an attachment in this message. It may
+        // be text the user typed, so show it as it was written.
+        const literal = document.createElement("span");
+        literal.textContent = `[[img:${part.token}]]`;
+        wrap.appendChild(literal);
       }
     } else if (part.text) {
       const span = document.createElement("span");
