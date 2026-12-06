@@ -168,7 +168,7 @@ func entryToPeer(entry *zeroconf.ServiceEntry) (Peer, bool) {
 		case strings.HasPrefix(txt, TXTNodeID+"="):
 			p.ID = strings.TrimPrefix(txt, TXTNodeID+"=")
 		case strings.HasPrefix(txt, TXTName+"="):
-			p.Name = strings.TrimPrefix(txt, TXTName+"=")
+			p.Name = unescapeDNS(strings.TrimPrefix(txt, TXTName+"="))
 		case strings.HasPrefix(txt, TXTPlatform+"="):
 			p.Platform = strings.TrimPrefix(txt, TXTPlatform+"=")
 		case strings.HasPrefix(txt, TXTPort+"="):
@@ -199,6 +199,33 @@ func ipStrings(ips []net.IP) []string {
 		out = append(out, ip.String())
 	}
 	return out
+}
+
+// unescapeDNS decodes the escapes that DNS-SD puts into a TXT record.
+//
+// A name with non-ASCII characters is transmitted with each byte written
+// as a backslash followed by three digits, so "Schallophy的MacBook" arrives
+// as "Schallophy\231\154\132MacBook".
+func unescapeDNS(s string) string {
+	if !strings.Contains(s, "\\") {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		if s[i] != '\\' || i+3 >= len(s) {
+			b.WriteByte(s[i])
+			continue
+		}
+		d0, d1, d2 := s[i+1], s[i+2], s[i+3]
+		if d0 < '0' || d0 > '9' || d1 < '0' || d1 > '9' || d2 < '0' || d2 > '9' {
+			b.WriteByte(s[i])
+			continue
+		}
+		b.WriteByte(byte((d0-'0')*100 + (d1-'0')*10 + (d2 - '0')))
+		i += 3
+	}
+	return b.String()
 }
 
 // Peers returns the currently known peers.

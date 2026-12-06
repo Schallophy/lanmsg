@@ -198,7 +198,15 @@ func newNodeID() string {
 }
 
 // defaultNodeName guesses a friendly name for this machine.
+//
+// On macOS the computer name is the one the user set in
+// System Settings, and it may contain non-ASCII characters. The hostname is
+// a different, ASCII-only name: macOS rewrites "Schallophy的MacBook" into
+// "SchallophydeMacBook" there, so the hostname is not what to show.
 func defaultNodeName() string {
+	if name := computerName(); name != "" {
+		return name
+	}
 	host, err := os.Hostname()
 	if err != nil {
 		return "lanmsg"
