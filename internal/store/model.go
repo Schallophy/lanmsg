@@ -232,7 +232,11 @@ func (s *Store) attachFiles(ctx context.Context, msgs []Message) error {
 //
 // Attachments are grouped by peer and day so that a day's worth of received
 // screenshots stays together in the file manager.
-func (s *Store) AttachmentPath(peerName string, filename string, now time.Time) (string, error) {
+//
+// The name is made unique with the attachment id. Two files with the same
+// name from the same peer on the same day must not share a path, or the
+// second would overwrite the first.
+func (s *Store) AttachmentPath(peerName, filename, id string, now time.Time) (string, error) {
 	safePeer := sanitizeSegment(peerName)
 	if safePeer == "" {
 		safePeer = "unknown"
@@ -244,6 +248,15 @@ func (s *Store) AttachmentPath(peerName string, filename string, now time.Time) 
 	base := sanitizeSegment(filename)
 	if base == "" {
 		base = "file"
+	}
+	ext := filepath.Ext(base)
+	stem := strings.TrimSuffix(base, ext)
+	if stem == "" {
+		stem = "file"
+	}
+	unique := sanitizeSegment(id)
+	if unique != "" {
+		base = stem + "-" + unique + ext
 	}
 	return filepath.Join(dir, base), nil
 }

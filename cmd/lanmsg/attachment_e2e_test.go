@@ -42,7 +42,7 @@ func TestAttachmentIsFetchableAfterReceipt(t *testing.T) {
 
 	// Write an image into the store as if it had been received.
 	now := time.Now()
-	path, err := st.AttachmentPath("peer-1", "shot.png", now)
+	path, err := st.AttachmentPath("peer-1", "shot.png", "att-1", now)
 	if err != nil {
 		t.Fatal(err)
 	}

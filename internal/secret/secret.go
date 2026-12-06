@@ -10,7 +10,6 @@
 package secret
 
 import (
-	"crypto/cipher"
 	"crypto/hkdf"
 	"crypto/hmac"
 	"crypto/rand"
@@ -155,13 +154,4 @@ func (s *Secret) DeriveKeyWithSalt(purpose string, salt []byte) ([]byte, error) 
 	}
 	info := append([]byte(purpose+"\x00"), salt...)
 	return hkdf.Key(sha256.New, s.raw[:], []byte("lanmsg-hkdf-v1"), string(info), chacha20poly1305.KeySize)
-}
-
-// NewAEAD creates a cipher for the given purpose and nonce.
-func (s *Secret) NewAEAD(purpose string, nonce []byte) (cipher.AEAD, error) {
-	key, err := s.DeriveKey(purpose)
-	if err != nil {
-		return nil, err
-	}
-	return chacha20poly1305.New(key)
 }

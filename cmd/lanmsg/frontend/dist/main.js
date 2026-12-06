@@ -22,7 +22,7 @@ const state = {
 
 const el = {
   peerList: document.getElementById("peer-list"),
-  messages: document.getElementById("messages"),
+  filePicker: document.getElementById("file-picker"),  messages: document.getElementById("messages"),
   emptyState: document.getElementById("empty-state"),
   input: document.getElementById("input"),
   sendBtn: document.getElementById("send-btn"),
@@ -56,6 +56,8 @@ const api = {
   sendFile: (peerId, path) => Call.ByName(`${SVC}.SendFile`, peerId, path),
   sendImageDataUrl: (peerId, dataUrl) =>
     Call.ByName(`${SVC}.SendImageDataUrl`, peerId, dataUrl),
+  sendFileDataUrl: (peerId, name, dataUrl) =>
+    Call.ByName(`${SVC}.SendFileDataUrl`, peerId, name, dataUrl),
   clipboardText: () => Call.ByName(`${SVC}.ClipboardText`),
   clipboardImage: () => Call.ByName(`${SVC}.ClipboardImage`),
   copyText: (text) => Call.ByName(`${SVC}.CopyText`, text),
@@ -406,6 +408,37 @@ async function sendImageFile(file) {
   reader.readAsDataURL(file);
 }
 
+// sendFile sends a dropped file as its own message.
+//
+// The webview cannot hand over a file path, so the file is read here and
+// handed to the backend as a data URL.
+async function sendFile(file) {
+  if (!state.activePeerId) {
+    toast("先选择一个节点", "error");
+    return;
+  }
+  if (file.size > 200 * 1024 * 1024) {
+    toast("文件超过 200 MB 上限", "error");
+    return;
+  }
+  el.attachPreview.textContent = `正在读取：${file.name}`;
+  const reader = new FileReader();
+  reader.onload = async () => {
+    el.attachPreview.textContent = "";
+    try {
+      await api.sendFileDataUrl(state.activePeerId, file.name, reader.result);
+      toast("文件已发送");
+    } catch (err) {
+      toast(errorText(err), "error");
+    }
+  };
+  reader.onerror = () => {
+    el.attachPreview.textContent = "";
+    toast("读取文件失败", "error");
+  };
+  reader.readAsDataURL(file);
+}
+
 function insertAtCursor(text) {
   const input = el.input;
   const start = input.selectionStart ?? input.value.length;
@@ -500,13 +533,17 @@ el.input.addEventListener("drop", async (e) => {
     await sendImageFile(file);
     return;
   }
-  el.attachPreview.textContent = `待发送：${file.name}`;
+  await sendFile(file);
 });
 
 document.getElementById("btn-clip-text").onclick = pasteClipboardText;
 document.getElementById("btn-clip-image").onclick = pasteClipboardImage;
-document.getElementById("btn-file").onclick = () =>
-  toast("把文件拖进输入框即可发送", "error");
+document.getElementById("btn-file").onclick = () => el.filePicker.click();
+el.filePicker.onchange = () => {
+  const file = el.filePicker.files && el.filePicker.files[0];
+  el.filePicker.value = "";
+  if (file) sendFile(file);
+};
 
 el.autocopy.onchange = async () => {
   try {

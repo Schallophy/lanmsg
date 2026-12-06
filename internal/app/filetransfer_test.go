@@ -20,7 +20,7 @@ func TestFileTransferRejectsOutOfBoundsChunks(t *testing.T) {
 		Name: "small.bin",
 		Size: 10,
 	})
-	defer abortPeerFiles(peerID)
+	defer a.abortPeerFiles(peerID)
 
 	// A chunk that reaches past the declared size must be refused.
 	a.appendFileChunk(peerID, protocol.FileChunk{
@@ -36,12 +36,12 @@ func TestFileTransferRejectsOutOfBoundsChunks(t *testing.T) {
 		Data:   []byte("x"),
 	})
 
-	w := fileWriterFor(peerID, "file-1")
+	w := a.fileWriterFor(peerID, "file-1")
 	if w == nil {
 		t.Fatal("the transfer is missing")
 	}
 	w.mu.Lock()
-	size := w.size
+	size := w.nextOffset
 	w.mu.Unlock()
 	if size != 0 {
 		t.Fatalf("size = %d, want 0: out-of-bounds writes were accepted", size)
@@ -65,7 +65,7 @@ func TestFileTransferDiscardsIncompleteFiles(t *testing.T) {
 		Data:   []byte("only half"),
 	})
 
-	w := fileWriterFor(peerID, "file-2")
+	w := a.fileWriterFor(peerID, "file-2")
 	if w == nil {
 		t.Fatal("the transfer is missing")
 	}
@@ -136,15 +136,15 @@ func TestAbortedTransfersAreCleanedUp(t *testing.T) {
 		Name: "dropped.bin",
 		Size: 50,
 	})
-	w := fileWriterFor(peerID, "file-4")
+	w := a.fileWriterFor(peerID, "file-4")
 	if w == nil {
 		t.Fatal("the transfer is missing")
 	}
 	path := w.path
 
-	abortPeerFiles(peerID)
+	a.abortPeerFiles(peerID)
 
-	if fileWriterFor(peerID, "file-4") != nil {
+	if a.fileWriterFor(peerID, "file-4") != nil {
 		t.Fatal("the writer was not removed")
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
@@ -162,8 +162,8 @@ func TestAbortedTransfersAreCleanedUp(t *testing.T) {
 }
 
 // fileWriterFor returns the writer for a transfer, for tests.
-func fileWriterFor(peerID, id string) *fileWriter {
-	fileMu.Lock()
-	defer fileMu.Unlock()
-	return fileWriters[peerID+"/"+id]
+func (a *App) fileWriterFor(peerID, id string) *fileWriter {
+	a.fileMu.Lock()
+	defer a.fileMu.Unlock()
+	return a.fileWriters[peerID+"/"+id]
 }

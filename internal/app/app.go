@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"net"
 	"os"
-	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -121,6 +120,12 @@ type App struct {
 	// still waiting for the peer's user to approve.
 	dialing map[string]bool
 
+	// fileMu guards fileWriters.
+	fileMu sync.Mutex
+	// fileWriters holds the inbound file transfers in flight, keyed by
+	// peer id and attachment id.
+	fileWriters map[string]*fileWriter
+
 	disc   *discovery.Discoverer
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -171,9 +176,11 @@ func New(opts Options) (*App, error) {
 		sessions: map[string]*transport.Session{},
 		dialing:  map[string]bool{},
 		pending:  map[string]chan bool{},
-		ctx:      ctx,
-		cancel:   cancel,
-		events:   make(chan Event, 256),
+
+		fileWriters: map[string]*fileWriter{},
+		ctx:         ctx,
+		cancel:      cancel,
+		events:      make(chan Event, 256),
 	}
 	// The clipboard is ready before the GUI can ask for it.
 	if err := clip.Init(); err != nil {
@@ -255,6 +262,11 @@ func (a *App) SetApprovalHandler(fn func(PeerView) ApprovalDecision) {
 func (a *App) ResolveApproval(peerID string, allow bool) {
 	a.pendingMu.Lock()
 	ch, ok := a.pending[peerID]
+	if ok {
+		// Remove the entry now: nothing will read it again, and the map
+		// must not grow with every peer that ever connected.
+		delete(a.pending, peerID)
+	}
 	a.pendingMu.Unlock()
 	if !ok {
 		return
@@ -271,8 +283,13 @@ func (a *App) ResolveApproval(peerID string, allow bool) {
 
 // Start brings the node online: it loads the secret, opens the listener,
 // starts advertising over mDNS and starts browsing for peers.
+//
+// The context is fixed at construction and never replaced: a.ctx is read
+// without a lock from many places, so reassigning it would be a data race.
+// The passed context is not used for the node's lifetime; use Close to stop
+// it.
 func (a *App) Start(ctx context.Context) error {
-	a.ctx, a.cancel = context.WithCancel(ctx)
+	_ = ctx
 	if err := a.loadIdentity(); err != nil {
 		return err
 	}
@@ -525,9 +542,4 @@ func (a *App) DataDir() string {
 		return ""
 	}
 	return a.store.Root()
-}
-
-// attachmentDir returns the directory for a peer's attachments.
-func (a *App) attachmentDir(peerName string) string {
-	return filepath.Join(a.store.Root(), "files")
 }

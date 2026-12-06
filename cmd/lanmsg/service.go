@@ -177,6 +177,19 @@ func (s *Service) SendImageDataUrl(peerID, dataURL string) error {
 	return a.SendImage(peerID, path)
 }
 
+// SendFileDataUrl sends a file the frontend read from a drop or a picker.
+func (s *Service) SendFileDataUrl(peerID, name, dataURL string) error {
+	a := s.app
+	if a == nil {
+		return fmt.Errorf("应用尚未就绪")
+	}
+	path, err := a.SaveFileDataUrl(name, dataURL)
+	if err != nil {
+		return err
+	}
+	return a.SendFile(peerID, path)
+}
+
 // ClipboardText returns the clipboard's plain text.
 func (s *Service) ClipboardText() string {
 	a := s.app

@@ -3,6 +3,7 @@ package app
 import (
 	"encoding/base64"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -14,6 +15,13 @@ import (
 	"lanmsg/internal/store"
 	"lanmsg/internal/transport"
 )
+
+// MaxTextSize is the largest text message that may be sent.
+//
+// A text message travels as one frame, so it must fit in one protocol
+// payload. The limit is far below that: pasting a whole log file should not
+// kill the connection.
+const MaxTextSize = 256 << 10 // 256 KiB
 
 // SendText sends a plain-text message to a peer.
 //
@@ -27,6 +35,11 @@ func (a *App) SendText(peerID, text string) error {
 	}
 	if strings.TrimSpace(text) == "" {
 		return nil
+	}
+	// Reject an oversized message before it reaches the wire: the peer
+	// would drop the frame and the connection with it.
+	if len(text) > MaxTextSize {
+		return fmt.Errorf("app: 消息超过 %d KB 上限", MaxTextSize>>10)
 	}
 
 	payload, err := protocol.MarshalJSON(protocol.TextPayload{Text: text})
@@ -92,6 +105,13 @@ func (a *App) SendImage(peerID, path string) error {
 	}
 
 	now := time.Now()
+	// Keep a copy of the image that was sent, so that it can be opened and
+	// fetched the same way an incoming image is.
+	stored, err := a.store.AttachmentPath(a.peerName(peerID), name, id, now)
+	if err == nil {
+		store.WriteAttachment(stored, data)
+	}
+
 	msg := store.Message{
 		ID:        transport.RandomID(),
 		PeerID:    peerID,
@@ -105,6 +125,7 @@ func (a *App) SendImage(peerID, path string) error {
 			Name:      name,
 			MIME:      mime,
 			Size:      int64(len(data)),
+			Path:      stored,
 			CreatedAt: now.UnixMilli(),
 		}},
 	}
@@ -183,6 +204,20 @@ func (a *App) SendFile(peerID, path string) error {
 	}
 
 	now := time.Now()
+	// Keep a copy of the file that was sent, so that it can be opened and
+	// fetched the same way an incoming file is.
+	stored, err := a.store.AttachmentPath(a.peerName(peerID), name, id, now)
+	if err == nil {
+		if src, err := os.Open(path); err == nil {
+			dst, err := os.Create(stored)
+			if err == nil {
+				io.Copy(dst, src)
+				dst.Close()
+			}
+			src.Close()
+		}
+	}
+
 	msg := store.Message{
 		ID:        transport.RandomID(),
 		PeerID:    peerID,
@@ -196,6 +231,7 @@ func (a *App) SendFile(peerID, path string) error {
 			Name:      name,
 			MIME:      meta.MIME,
 			Size:      info.Size(),
+			Path:      stored,
 			CreatedAt: now.UnixMilli(),
 		}},
 	}
@@ -282,7 +318,8 @@ func (a *App) ClipboardImagePath() (string, error) {
 		return "", nil
 	}
 	now := time.Now()
-	path, err := a.store.AttachmentPath("clipboard", "clipboard.png", now)
+	id := transport.RandomID()
+	path, err := a.store.AttachmentPath("clipboard", "clipboard.png", id, now)
 	if err != nil {
 		return "", err
 	}
@@ -322,7 +359,6 @@ func (a *App) SaveImageDataUrl(dataURL string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("app: 图片数据解码失败: %w", err)
 	}
-
 	ext := ".png"
 	switch {
 	case strings.Contains(meta, "jpeg"):
@@ -333,7 +369,8 @@ func (a *App) SaveImageDataUrl(dataURL string) (string, error) {
 		ext = ".webp"
 	}
 
-	path, err := a.store.AttachmentPath("outgoing", "image"+ext, time.Now())
+	id := transport.RandomID()
+	path, err := a.store.AttachmentPath("outgoing", "image"+ext, id, time.Now())
 	if err != nil {
 		return "", err
 	}
@@ -374,6 +411,50 @@ func (a *App) Attachments(peerID string) []Attachment {
 		}
 	}
 	return out
+}
+
+// SaveFileDataUrl stores a file the frontend sent as a data URL and returns
+// its path on disk.
+//
+// The webview reads dropped and picked files as data URLs because it cannot
+// hand over a file path directly.
+func (a *App) SaveFileDataUrl(name, dataURL string) (string, error) {
+	data, err := decodeDataUrl(dataURL)
+	if err != nil {
+		return "", err
+	}
+	id := transport.RandomID()
+	path, err := a.store.AttachmentPath("outgoing", name, id, time.Now())
+	if err != nil {
+		return "", err
+	}
+	if _, err := store.WriteAttachment(path, data); err != nil {
+		return "", err
+	}
+	return path, nil
+}
+
+// decodeDataUrl decodes a base64 data URL into bytes.
+func decodeDataUrl(dataURL string) ([]byte, error) {
+	const prefix = "data:"
+	if !strings.HasPrefix(dataURL, prefix) {
+		return nil, fmt.Errorf("app: 不是文件数据")
+	}
+	rest := dataURL[len(prefix):]
+	comma := strings.Index(rest, ",")
+	if comma < 0 {
+		return nil, fmt.Errorf("app: 文件数据格式错误")
+	}
+	meta := rest[:comma]
+	payload := rest[comma+1:]
+	if !strings.HasSuffix(meta, ";base64") {
+		return nil, fmt.Errorf("app: 只支持 base64 数据")
+	}
+	data, err := base64.StdEncoding.DecodeString(payload)
+	if err != nil {
+		return nil, fmt.Errorf("app: 文件数据解码失败: %w", err)
+	}
+	return data, nil
 }
 
 // CopyTextToClipboard puts text on the system clipboard.
