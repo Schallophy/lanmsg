@@ -143,7 +143,8 @@ func (a *App) handleInbound(conn net.Conn) {
 	}
 
 	// Ask the user for approval, but only for peers they have not approved
-	// before. The secret has already been proven by the time approve runs.
+	// before. The secret has already been proven by the time approve runs,
+	// so a node without the secret never reaches the user.
 	approve := func(info transport.HandshakeInfo) (bool, string) {
 		approved, err := a.store.PeerApproved(a.ctx, info.NodeID)
 		if err == nil && approved {
@@ -163,18 +164,29 @@ func (a *App) handleInbound(conn net.Conn) {
 			// No GUI yet: refuse rather than silently accept.
 			return false, "尚未准备接收消息"
 		}
-		pc := &pendingConn{
-			peer: info,
-			done: make(chan bool, 1),
-		}
+
+		// The handler may answer straight away or block while it waits for
+		// the user. Either way its verdict is what counts.
+		result := make(chan bool, 1)
 		a.pendingMu.Lock()
-		a.pending[info.NodeID] = pc
+		a.pending[info.NodeID] = result
 		a.pendingMu.Unlock()
 
-		sink(view)
+		go func() {
+			defer func() {
+				// A panicking handler must not leave the peer hanging.
+				if r := recover(); r != nil {
+					result <- false
+				}
+			}()
+			result <- sink(view)
+		}()
 
 		select {
-		case allow := <-pc.done:
+		case allow := <-result:
+			a.pendingMu.Lock()
+			delete(a.pending, info.NodeID)
+			a.pendingMu.Unlock()
 			if !allow {
 				return false, "对方拒绝了连接"
 			}

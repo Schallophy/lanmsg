@@ -123,7 +123,7 @@ type App struct {
 
 	// pendingApprovals holds inbound connections waiting for the user.
 	pendingMu    sync.Mutex
-	pending      map[string]*pendingConn
+	pending      map[string]chan bool
 	approvalSink func(PeerView) bool
 
 	events chan Event
@@ -136,11 +136,6 @@ type peerState struct {
 	address string
 }
 
-// pendingConn is an inbound connection awaiting the user's decision.
-type pendingConn struct {
-	peer transport.HandshakeInfo
-	done chan bool
-}
 
 // Event is something the GUI may want to react to.
 type Event struct {
@@ -171,7 +166,7 @@ func New(opts Options) (*App, error) {
 		name:     defaultNodeName(),
 		peers:    map[string]*peerState{},
 		sessions: map[string]*transport.Session{},
-		pending:  map[string]*pendingConn{},
+		pending:  map[string]chan bool{},
 		ctx:      ctx,
 		cancel:   cancel,
 		events:   make(chan Event, 256),
@@ -232,15 +227,21 @@ func (a *App) SetApprovalHandler(fn func(PeerView) bool) {
 }
 
 // ResolveApproval answers a pending connection request.
+//
+// The approval handler may either answer on its own or block until this is
+// called. When the handler is still waiting, this unblocks it.
 func (a *App) ResolveApproval(peerID string, allow bool) {
 	a.pendingMu.Lock()
-	pc, ok := a.pending[peerID]
+	ch, ok := a.pending[peerID]
 	if ok {
 		delete(a.pending, peerID)
 	}
 	a.pendingMu.Unlock()
 	if ok {
-		pc.done <- allow
+		select {
+		case ch <- allow:
+		default:
+		}
 	}
 }
 
