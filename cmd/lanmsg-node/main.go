@@ -114,6 +114,17 @@ func main() {
 			if len(parts) > 1 {
 				text = parts[1]
 			}
+			// "img <target> <path>" sends an image, everything else is
+			// a text message.
+			if kind, rest, ok := strings.Cut(text, " "); ok && kind == "img" {
+				path := strings.TrimSpace(rest)
+				if err := core.SendImage(target, path); err != nil {
+					fmt.Printf("SEND-ERROR %s %v\n", target, err)
+				} else {
+					fmt.Printf("SENT-IMAGE %s %q\n", target, path)
+				}
+				continue
+			}
 			if err := core.SendText(target, text); err != nil {
 				fmt.Printf("SEND-ERROR %s %v\n", target, err)
 			} else {

@@ -20,6 +20,8 @@ type Service struct {
 	// onEvent is set by the Wails event processor so that state changes can
 	// be pushed to the frontend.
 	onEvent func(name string, data any)
+	// onAttachment makes a stored attachment fetchable by the webview.
+	onAttachment func(id, path, mime string)
 }
 
 // NewService creates the GUI service.
@@ -32,6 +34,24 @@ func (s *Service) SetApp(a *app.App) {
 	s.mu.Lock()
 	s.app = a
 	s.mu.Unlock()
+}
+
+// SetAttachmentSink installs the callback that makes an attachment
+// fetchable by the webview.
+func (s *Service) SetAttachmentSink(fn func(id, path, mime string)) {
+	s.mu.Lock()
+	s.onAttachment = fn
+	s.mu.Unlock()
+}
+
+// registerAttachment makes an attachment fetchable.
+func (s *Service) registerAttachment(id, path, mime string) {
+	s.mu.Lock()
+	fn := s.onAttachment
+	s.mu.Unlock()
+	if fn != nil {
+		fn(id, path, mime)
+	}
 }
 
 // SetEventSink installs the callback used to push events to the frontend.
@@ -99,7 +119,22 @@ func (s *Service) Messages(peerID string, limit int) []app.MessageView {
 	if err != nil {
 		return nil
 	}
+	// The history may hold attachments the webview has not seen yet.
+	for _, m := range msgs {
+		for _, f := range m.Files {
+			s.registerAttachment(f.ID, f.Path, f.MIME)
+		}
+	}
 	return msgs
+}
+
+// Attachments returns the attachments of the conversation with a peer.
+func (s *Service) Attachments(peerID string) []app.Attachment {
+	a := s.app
+	if a == nil {
+		return nil
+	}
+	return a.Attachments(peerID)
 }
 
 // SendText sends a text message to a peer.

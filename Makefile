@@ -5,7 +5,7 @@ BIN_DIR := bin
 APP := lanmsg
 NODE := lanmsg-node
 
-.PHONY: all build build-mac build-win build-purego node test vet fmt clean run install-dev
+.PHONY: all build build-mac build-win build-purego node test test-race test-frontend vet fmt clean run install-dev
 
 all: build
 
@@ -38,6 +38,15 @@ node:
 ## test: 运行测试
 test:
 	$(GO) test ./...
+	@node frontend/tests/main.test.mjs
+
+## test-race: 用竞态检测器跑测试
+test-race:
+	$(GO) test -race ./...
+
+## test-frontend: 只跑前端测试
+test-frontend:
+	@node frontend/tests/main.test.mjs
 
 ## vet: 静态检查
 vet:

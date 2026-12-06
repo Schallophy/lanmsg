@@ -343,6 +343,39 @@ func (a *App) SaveImageDataUrl(dataURL string) (string, error) {
 	return path, nil
 }
 
+// Attachment describes a stored attachment.
+type Attachment struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	MIME string `json:"mime"`
+	Size int64  `json:"size"`
+	Path string `json:"path"`
+}
+
+// Attachments returns the attachments of the conversation with a peer.
+//
+// The frontend uses this to display received images and to offer the files
+// for opening in the file manager.
+func (a *App) Attachments(peerID string) []Attachment {
+	msgs, err := a.store.ListMessages(a.ctx, peerID, 500)
+	if err != nil {
+		return nil
+	}
+	var out []Attachment
+	for _, m := range msgs {
+		for _, f := range m.Files {
+			out = append(out, Attachment{
+				ID:   f.ID,
+				Name: f.Name,
+				MIME: f.MIME,
+				Size: f.Size,
+				Path: f.Path,
+			})
+		}
+	}
+	return out
+}
+
 // CopyTextToClipboard puts text on the system clipboard.
 func (a *App) CopyTextToClipboard(text string) error {
 	return clip.WriteText(a.ctx, text)

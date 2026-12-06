@@ -38,6 +38,10 @@ func main() {
 	svc := NewService()
 	svc.SetApp(core)
 
+	// The webview fetches received attachments over the asset server.
+	attachments := newAttachmentServer(st)
+	svc.SetAttachmentSink(attachments.Register)
+
 	wailsApp := application.New(application.Options{
 		Name:        "lanmsg",
 		Description: "局域网消息工具",
@@ -45,7 +49,8 @@ func main() {
 			application.NewService(svc),
 		},
 		Assets: application.AssetOptions{
-			Handler: application.AssetFileServerFS(assets),
+			Handler:    application.AssetFileServerFS(assets),
+			Middleware: attachments.Middleware,
 		},
 		Mac: application.MacOptions{
 			ApplicationShouldTerminateAfterLastWindowClosed: true,
@@ -56,9 +61,14 @@ func main() {
 	})
 	// The frontend listens for these events to know that state changed.
 	svc.SetEventSink(func(name string, data any) {
+		// Make any attachment in an incoming message fetchable.
+		if ev, ok := data.(app.Event); ok && ev.Message != nil {
+			for _, f := range ev.Message.Files {
+				attachments.Register(f.ID, f.Path, f.MIME)
+			}
+		}
 		wailsApp.Event.Emit(name, data)
 	})
-
 	// Approval requests are answered by the frontend, which calls back into
 	// the service.
 	core.SetApprovalHandler(func(view app.PeerView) app.ApprovalDecision {

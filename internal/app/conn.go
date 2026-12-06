@@ -561,7 +561,7 @@ func messageToView(m store.Message) MessageView {
 			Path: f.Path,
 		}
 		if strings.HasPrefix(f.MIME, "image/") {
-			fv.ImageURL = "lanmsg://file/" + f.ID
+			fv.ImageURL = "/attachment/" + f.ID
 		}
 		view.Files = append(view.Files, fv)
 	}
