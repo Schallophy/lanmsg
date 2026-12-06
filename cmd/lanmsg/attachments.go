@@ -7,17 +7,14 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-
-	"lanmsg/internal/store"
 )
 
 // attachmentServer serves received attachments to the webview.
 //
 // The frontend asks for an attachment by id under /attachment/<id>. The
-// handler looks the id up in the store and streams the file.
+// handler looks the id up and streams the file.
 type attachmentServer struct {
-	mu    sync.RWMutex
-	store *store.Store
+	mu sync.RWMutex
 	// paths maps an attachment id to its file on disk.
 	paths map[string]string
 	// mimes maps an attachment id to its content type.
@@ -25,9 +22,8 @@ type attachmentServer struct {
 }
 
 // newAttachmentServer creates the handler.
-func newAttachmentServer(st *store.Store) *attachmentServer {
+func newAttachmentServer() *attachmentServer {
 	return &attachmentServer{
-		store: st,
 		paths: map[string]string{},
 		mimes: map[string]string{},
 	}
@@ -35,6 +31,9 @@ func newAttachmentServer(st *store.Store) *attachmentServer {
 
 // Register records where an attachment lives.
 func (s *attachmentServer) Register(id, path, mime string) {
+	if id == "" {
+		return
+	}
 	s.mu.Lock()
 	s.paths[id] = path
 	s.mimes[id] = mime
@@ -47,6 +46,12 @@ func (s *attachmentServer) Middleware(next http.Handler) http.Handler {
 		id, ok := strings.CutPrefix(r.URL.Path, "/attachment/")
 		if !ok || id == "" {
 			next.ServeHTTP(w, r)
+			return
+		}
+		// The id is a map key, but reject anything that could look like a
+		// path so that a crafted request cannot escape the map.
+		if strings.ContainsAny(id, "/\\") {
+			http.NotFound(w, r)
 			return
 		}
 		s.serve(w, r, id)

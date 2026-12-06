@@ -39,7 +39,7 @@ func main() {
 	svc.SetApp(core)
 
 	// The webview fetches received attachments over the asset server.
-	attachments := newAttachmentServer(st)
+	attachments := newAttachmentServer()
 	svc.SetAttachmentSink(attachments.Register)
 
 	wailsApp := application.New(application.Options{

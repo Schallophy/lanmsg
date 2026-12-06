@@ -16,7 +16,7 @@ func TestAttachmentServerServesFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	srv := newAttachmentServer(nil)
+	srv := newAttachmentServer()
 	srv.Register("abc123", path, "image/png")
 
 	// A known id is served.
@@ -43,7 +43,7 @@ func TestAttachmentServerServesFiles(t *testing.T) {
 }
 
 func TestAttachmentServerPassesOtherPathsThrough(t *testing.T) {
-	srv := newAttachmentServer(nil)
+	srv := newAttachmentServer()
 	called := false
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		called = true
@@ -59,5 +59,29 @@ func TestAttachmentServerPassesOtherPathsThrough(t *testing.T) {
 	}
 	if rec.Code != http.StatusTeapot {
 		t.Fatalf("status = %d", rec.Code)
+	}
+}
+
+func TestAttachmentServerRejectsPathTraversal(t *testing.T) {
+	dir := t.TempDir()
+	secret := filepath.Join(dir, "secret.txt")
+	if err := os.WriteFile(secret, []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := newAttachmentServer()
+	srv.Register("ok", secret, "text/plain")
+
+	// An id with a path separator must not resolve to a file.
+	for _, id := range []string{"../secret.txt", "..%2Fsecret.txt", "a/b"} {
+		req := httptest.NewRequest(http.MethodGet, "/attachment/"+id, nil)
+		rec := httptest.NewRecorder()
+		srv.Middleware(http.NotFoundHandler()).ServeHTTP(rec, req)
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("id %q: status = %d, want 404", id, rec.Code)
+		}
+		if rec.Body.String() == "secret" {
+			t.Fatalf("id %q served the file", id)
+		}
 	}
 }
