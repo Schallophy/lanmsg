@@ -76,12 +76,15 @@ func main() {
 		return app.ApprovalAsk
 	})
 
-	wailsApp.Window.NewWithOptions(application.WebviewWindowOptions{
+	win := wailsApp.Window.NewWithOptions(application.WebviewWindowOptions{
 		Title:     "lanmsg",
 		Width:     1080,
 		Height:    720,
 		MinWidth:  880,
 		MinHeight: 560,
+		// Paint the window in the system appearance, so that switching
+		// between light and dark does not flash the wrong colour.
+		BackgroundColour: windowBackground(),
 	})
 
 	// Start the node once the application is up.
@@ -94,6 +97,15 @@ func main() {
 			}
 			go svc.PumpEvents(context.Background())
 		}()
+	})
+
+	// Keep the native window background in step with the theme. The webview
+	// paints over it, but it shows before the first frame and while the
+	// theme changes.
+	wailsApp.Event.OnApplicationEvent(events.Common.ThemeChanged, func(event *application.ApplicationEvent) {
+		if svc.Theme() == "" || svc.Theme() == "system" {
+			win.SetBackgroundColour(windowBackground())
+		}
 	})
 
 	if err := wailsApp.Run(); err != nil {

@@ -39,6 +39,7 @@ node:
 test:
 	$(GO) test ./...
 	@node frontend/tests/main.test.mjs
+	@node frontend/tests/theme.test.mjs
 
 ## test-race: 用竞态检测器跑测试
 test-race:
@@ -47,6 +48,7 @@ test-race:
 ## test-frontend: 只跑前端测试
 test-frontend:
 	@node frontend/tests/main.test.mjs
+	@node frontend/tests/theme.test.mjs
 
 ## vet: 静态检查
 vet:

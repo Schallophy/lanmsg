@@ -2,9 +2,7 @@ package main
 
 import (
 	"context"
-	"encoding/base64"
 	"fmt"
-	"os"
 	"sync"
 
 	"lanmsg/internal/app"
@@ -22,6 +20,8 @@ type Service struct {
 	onEvent func(name string, data any)
 	// onAttachment makes a stored attachment fetchable by the webview.
 	onAttachment func(id, path, mime string)
+	// theme is the appearance the user picked: "system", "light" or "dark".
+	theme string
 }
 
 // NewService creates the GUI service.
@@ -190,37 +190,6 @@ func (s *Service) SendFileDataUrl(peerID, name, dataURL string) error {
 	return a.SendFile(peerID, path)
 }
 
-// ClipboardText returns the clipboard's plain text.
-func (s *Service) ClipboardText() string {
-	a := s.app
-	if a == nil {
-		return ""
-	}
-	text, err := a.ClipboardText()
-	if err != nil {
-		return ""
-	}
-	return text
-}
-
-// ClipboardImage returns the clipboard's image as a data URL, or an empty
-// string when the clipboard holds no image.
-func (s *Service) ClipboardImage() string {
-	a := s.app
-	if a == nil {
-		return ""
-	}
-	path, err := a.ClipboardImagePath()
-	if err != nil || path == "" {
-		return ""
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return ""
-	}
-	return "data:image/png;base64," + base64.StdEncoding.EncodeToString(data)
-}
-
 // CopyText puts text on the system clipboard.
 func (s *Service) CopyText(text string) error {
 	a := s.app
@@ -282,6 +251,27 @@ func (s *Service) SetInvite(code string) error {
 		return fmt.Errorf("应用尚未就绪")
 	}
 	return a.SetInviteCode(code)
+}
+
+// SetTheme records the theme the user picked and returns the colour the
+// native window should be painted with.
+//
+// The webview paints over the window, but the window shows before the first
+// frame and while the theme changes.
+func (s *Service) SetTheme(theme string) (string, error) {
+	s.mu.Lock()
+	s.theme = theme
+	s.mu.Unlock()
+
+	colour := themeBackground(theme)
+	return fmt.Sprintf("#%02x%02x%02x", colour.Red, colour.Green, colour.Blue), nil
+}
+
+// Theme returns the theme the user picked.
+func (s *Service) Theme() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.theme
 }
 
 // ApprovePeer answers an inbound connection request.

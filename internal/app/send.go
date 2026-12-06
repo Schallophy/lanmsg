@@ -300,35 +300,6 @@ func (a *App) Messages(peerID string, limit int) ([]MessageView, error) {
 	return out, nil
 }
 
-// ClipboardText returns the clipboard's plain text.
-func (a *App) ClipboardText() (string, error) {
-	return clip.ReadText(a.ctx)
-}
-
-// ClipboardImagePath copies the clipboard's image into the store and returns
-// its path, so that it can be sent as an inline image.
-//
-// It returns an empty path when the clipboard holds no image.
-func (a *App) ClipboardImagePath() (string, error) {
-	data, err := clip.ReadImage(a.ctx)
-	if err != nil {
-		return "", err
-	}
-	if data == nil {
-		return "", nil
-	}
-	now := time.Now()
-	id := transport.RandomID()
-	path, err := a.store.AttachmentPath("clipboard", "clipboard.png", id, now)
-	if err != nil {
-		return "", err
-	}
-	if _, err := store.WriteAttachment(path, encodePNG(data)); err != nil {
-		return "", err
-	}
-	return path, nil
-}
-
 // SaveImageDataUrl stores an image the frontend sent as a data URL and
 // returns its path on disk.
 //

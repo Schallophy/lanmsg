@@ -22,7 +22,7 @@ const state = {
 
 const el = {
   peerList: document.getElementById("peer-list"),
-  filePicker: document.getElementById("file-picker"),  messages: document.getElementById("messages"),
+  messages: document.getElementById("messages"),
   emptyState: document.getElementById("empty-state"),
   input: document.getElementById("input"),
   sendBtn: document.getElementById("send-btn"),
@@ -35,7 +35,6 @@ const el = {
   toastHost: document.getElementById("toast-host"),
   autocopy: document.getElementById("autocopy-toggle"),
   attachPreview: document.getElementById("attach-preview"),
-  composerHint: document.getElementById("composer-hint"),
   settingsDialog: document.getElementById("settings-dialog"),
   approvalDialog: document.getElementById("approval-dialog"),
   approvalText: document.getElementById("approval-text"),
@@ -58,18 +57,62 @@ const api = {
     Call.ByName(`${SVC}.SendImageDataUrl`, peerId, dataUrl),
   sendFileDataUrl: (peerId, name, dataUrl) =>
     Call.ByName(`${SVC}.SendFileDataUrl`, peerId, name, dataUrl),
-  clipboardText: () => Call.ByName(`${SVC}.ClipboardText`),
-  clipboardImage: () => Call.ByName(`${SVC}.ClipboardImage`),
   copyText: (text) => Call.ByName(`${SVC}.CopyText`, text),
   copyFile: (path) => Call.ByName(`${SVC}.CopyFile`, path),
   revealFile: (path) => Call.ByName(`${SVC}.RevealFile`, path),
   setAutoCopy: (on) => Call.ByName(`${SVC}.SetAutoCopy`, on),
+  setTheme: (theme) => Call.ByName(`${SVC}.SetTheme`, theme),
   setName: (name) => Call.ByName(`${SVC}.SetName`, name),
   generateInvite: () => Call.ByName(`${SVC}.GenerateInvite`),
   setInvite: (code) => Call.ByName(`${SVC}.SetInvite`, code),
   approvePeer: (peerId, allow) =>
     Call.ByName(`${SVC}.ApprovePeer`, peerId, allow),
 };
+
+// ---------- theme ----------
+
+// THEME_KEY holds the theme the user picked: "system", "light" or "dark".
+const THEME_KEY = "lanmsg.theme";
+
+// applyTheme sets the theme on the document.
+//
+// "system" removes the attribute, so the CSS media query decides. An
+// explicit choice overrides it.
+function applyTheme(theme) {
+  if (theme === "system" || !theme) {
+    document.documentElement.removeAttribute("data-theme");
+  } else {
+    document.documentElement.setAttribute("data-theme", theme);
+  }
+  for (const btn of document.querySelectorAll(".theme-btn")) {
+    btn.classList.toggle("active", btn.dataset.themeValue === (theme || "system"));
+  }
+}
+
+// loadTheme restores the saved theme and applies it.
+function loadTheme() {
+  let theme = "system";
+  try {
+    theme = localStorage.getItem(THEME_KEY) || "system";
+  } catch (err) {
+    // Storage may be unavailable; the system theme still applies.
+  }
+  applyTheme(theme);
+}
+
+// saveTheme stores the theme and applies it.
+function saveTheme(theme) {
+  try {
+    localStorage.setItem(THEME_KEY, theme);
+  } catch (err) {
+    // Storage may be unavailable; the theme still applies for this session.
+  }
+  applyTheme(theme);
+  // Let the backend paint the native window in the same colour.
+  if (window.go && window.go.main) {
+    api.setTheme(theme).catch(() => {});
+  }
+}
 
 // ---------- helpers ----------
 
@@ -362,32 +405,6 @@ async function revealFile(path) {
   }
 }
 
-async function pasteClipboardText() {
-  try {
-    const text = await api.clipboardText();
-    if (!text) {
-      toast("剪贴板没有文字");
-      return;
-    }
-    insertAtCursor(text);
-  } catch (err) {
-    toast(errorText(err), "error");
-  }
-}
-
-async function pasteClipboardImage() {
-  try {
-    const dataUrl = await api.clipboardImage();
-    if (!dataUrl) {
-      toast("剪贴板没有图片");
-      return;
-    }
-    await sendImageDataUrl(dataUrl);
-  } catch (err) {
-    toast(errorText(err), "error");
-  }
-}
-
 async function sendImageDataUrl(dataUrl) {
   if (!state.activePeerId) {
     toast("先选择一个节点", "error");
@@ -437,15 +454,6 @@ async function sendFile(file) {
     toast("读取文件失败", "error");
   };
   reader.readAsDataURL(file);
-}
-
-function insertAtCursor(text) {
-  const input = el.input;
-  const start = input.selectionStart ?? input.value.length;
-  const end = input.selectionEnd ?? start;
-  input.value = input.value.slice(0, start) + text + input.value.slice(end);
-  input.focus();
-  input.selectionStart = input.selectionEnd = start + text.length;
 }
 
 // ---------- events ----------
@@ -505,16 +513,23 @@ el.input.addEventListener("keydown", (e) => {
   }
 });
 
-// Paste an image straight into the composer.
+// Paste sends whatever is on the clipboard: an image becomes an inline
+// image, a file becomes a file message, text stays in the input.
 el.input.addEventListener("paste", async (e) => {
   const items = e.clipboardData && e.clipboardData.items;
   if (!items) return;
   for (const item of items) {
+    const file = item.getAsFile();
+    if (!file) continue;
     if (item.type && item.type.startsWith("image/")) {
       e.preventDefault();
-      const file = item.getAsFile();
-      if (!file) return;
       await sendImageFile(file);
+      return;
+    }
+    // A pasted file that is not an image is sent as a file message.
+    if (item.kind === "file") {
+      e.preventDefault();
+      await sendFile(file);
       return;
     }
   }
@@ -536,15 +551,6 @@ el.input.addEventListener("drop", async (e) => {
   await sendFile(file);
 });
 
-document.getElementById("btn-clip-text").onclick = pasteClipboardText;
-document.getElementById("btn-clip-image").onclick = pasteClipboardImage;
-document.getElementById("btn-file").onclick = () => el.filePicker.click();
-el.filePicker.onchange = () => {
-  const file = el.filePicker.files && el.filePicker.files[0];
-  el.filePicker.value = "";
-  if (file) sendFile(file);
-};
-
 el.autocopy.onchange = async () => {
   try {
     await api.setAutoCopy(el.autocopy.checked);
@@ -557,6 +563,10 @@ document.getElementById("settings-btn").onclick = () => {
   el.settingsDialog.showModal();
 };
 document.getElementById("settings-close").onclick = () => el.settingsDialog.close();
+
+for (const btn of document.querySelectorAll(".theme-btn")) {
+  btn.onclick = () => saveTheme(btn.dataset.themeValue);
+}
 
 el.nameInput.onchange = async () => {
   await api.setName(el.nameInput.value);
@@ -628,6 +638,7 @@ Events.On("lanmsg:event", (e) => {
 // ---------- startup ----------
 
 (async function init() {
+  loadTheme();
   await refreshStatus();
   await refreshPeers();
   renderMessages();
