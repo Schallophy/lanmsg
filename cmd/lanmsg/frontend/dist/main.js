@@ -8,8 +8,9 @@
 
 import { Call, Events } from "/wails/runtime.js";
 
-// The bound service lives in package "lanmsg/cmd/lanmsg".
-const SVC = "lanmsg/cmd/lanmsg.Service";
+// The bound service is registered under the package path of its Go package.
+// A main package reports its path as "main".
+const SVC = "main.Service";
 
 const state = {
   peers: [],

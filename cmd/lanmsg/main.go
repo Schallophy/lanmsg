@@ -54,7 +54,6 @@ func main() {
 			core.Close()
 		},
 	})
-
 	// The frontend listens for these events to know that state changed.
 	svc.SetEventSink(func(name string, data any) {
 		wailsApp.Event.Emit(name, data)

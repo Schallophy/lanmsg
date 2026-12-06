@@ -417,7 +417,6 @@ func (a *App) startDiscovery() error {
 	})
 	return nil
 }
-
 // onPeerDiscovered records a discovered peer and tries to connect.
 func (a *App) onPeerDiscovered(p discovery.Peer) {
 	if p.ID == a.nodeID {

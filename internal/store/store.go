@@ -61,7 +61,13 @@ func (s *Store) Close() error { return s.db.Close() }
 func (s *Store) Root() string { return s.root }
 
 // DataDir returns the per-user directory where lanmsg keeps its data.
+//
+// The LANMSG_DATA_DIR environment variable overrides the default location,
+// which is useful for running more than one instance on the same machine.
 func DataDir() (string, error) {
+	if dir := os.Getenv("LANMSG_DATA_DIR"); dir != "" {
+		return dir, nil
+	}
 	if runtime.GOOS == "windows" {
 		if base := os.Getenv("APPDATA"); base != "" {
 			return filepath.Join(base, "lanmsg"), nil

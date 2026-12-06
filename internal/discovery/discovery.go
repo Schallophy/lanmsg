@@ -66,6 +66,7 @@ type Discoverer struct {
 	server   *zeroconf.Server
 	peers    map[string]Peer
 	onChange func(Peer, bool) // peer, appeared
+	cancel   context.CancelFunc
 	closed   bool
 }
 
@@ -99,7 +100,9 @@ func New(nodeID, name, platform, fingerprint string, port int, version int) (*Di
 // Browse starts looking for other lanmsg nodes.
 //
 // The callback fires with appeared=true for a newly seen peer.
-func (d *Discoverer) Browse(ctx context.Context, onChange func(Peer, bool)) {
+//
+// Browse must be called at most once. The returned function stops browsing.
+func (d *Discoverer) Browse(ctx context.Context, onChange func(Peer, bool)) func() {
 	d.mu.Lock()
 	d.onChange = onChange
 	d.mu.Unlock()
@@ -110,7 +113,7 @@ func (d *Discoverer) Browse(ctx context.Context, onChange func(Peer, bool)) {
 	resolver, err := zeroconf.NewResolver()
 	if err != nil {
 		cancel()
-		return
+		return func() {}
 	}
 
 	go func() {
@@ -130,15 +133,20 @@ func (d *Discoverer) Browse(ctx context.Context, onChange func(Peer, bool)) {
 		}
 	}()
 
+	// Browse returns as soon as the query has been sent; the resolver keeps
+	// browsing in the background until the context is cancelled. Cancelling
+	// here would stop the browse immediately.
 	go func() {
-		defer cancel()
 		resolver.Browse(browseCtx, ServiceType, Domain, entries)
 	}()
 
-	go func() {
-		<-browseCtx.Done()
-		close(entries)
-	}()
+	d.mu.Lock()
+	d.cancel = cancel
+	d.mu.Unlock()
+
+	// The entries channel is closed by zeroconf's own main loop when the
+	// browse context ends; closing it here as well would panic.
+	return cancel
 }
 
 // entryToPeer converts a DNS-SD entry into a Peer.
@@ -213,8 +221,12 @@ func (d *Discoverer) Close() error {
 	}
 	d.closed = true
 	server := d.server
+	cancel := d.cancel
 	d.mu.Unlock()
 
+	if cancel != nil {
+		cancel()
+	}
 	if server != nil {
 		server.Shutdown()
 	}
