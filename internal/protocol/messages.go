@@ -1,0 +1,120 @@
+package protocol
+
+import (
+	"encoding/binary"
+	"encoding/json"
+	"fmt"
+)
+
+// NoticeCode describes why a peer refused or ended a connection.
+type NoticeCode string
+
+// Notice codes.
+const (
+	NoticeDenied       NoticeCode = "denied"        // peer rejected the connection request
+	NoticeKeyMismatch  NoticeCode = "key-mismatch"  // shared secret differs
+	NoticeProtocolErr  NoticeCode = "protocol-error" // malformed frame
+	NoticeShutdown     NoticeCode = "shutdown"      // peer is going away
+	NoticeIncompatible NoticeCode = "incompatible"  // version mismatch
+)
+
+// Notice is a human-readable out-of-band message.
+type Notice struct {
+	Code    NoticeCode `json:"code"`
+	Message string      `json:"message"`
+}
+
+// Hello is the handshake offer sent by the connecting node.
+//
+// The fingerprint lets a node show the user which secret is in use, and
+// confirms both sides hold the same secret without transmitting it.
+type Hello struct {
+	Version     uint8  `json:"version"`
+	NodeID      string `json:"nodeId"`
+	Name        string `json:"name"`
+	Platform    string `json:"platform"`
+	Fingerprint string `json:"fingerprint"`
+	Nonce       []byte `json:"nonce"`
+	Proof       []byte `json:"proof"`
+}
+
+// HelloAck is the handshake response.
+type HelloAck struct {
+	Accepted    bool   `json:"accepted"`
+	Version     uint8  `json:"version"`
+	NodeID      string `json:"nodeId"`
+	Name        string `json:"name"`
+	Platform    string `json:"platform"`
+	Fingerprint string `json:"fingerprint"`
+	Nonce       []byte `json:"nonce"`
+	Proof       []byte `json:"proof"`
+	Reason      string `json:"reason,omitempty"`
+}
+
+// TextPayload carries a plain-text message.
+//
+// Images are interleaved with the text through ImageToken placeholders so
+// that text, emoji and images can appear in one message.
+type TextPayload struct {
+	Text string `json:"text"`
+}
+
+// ImageToken marks where an inline image sits inside a text message.
+//
+// Format: "[[img:<id>]]" where id is the attachment id.
+const ImageTokenFormat = "[[img:%s]]"
+
+// ImageToken renders the placeholder for the given attachment id.
+func ImageToken(id string) string { return fmt.Sprintf(ImageTokenFormat, id) }
+
+// ImagePayload carries an inline image that is not a separate file message.
+type ImagePayload struct {
+	// ID is the attachment id referenced by ImageToken.
+	ID string `json:"id"`
+	// Name is the original file name, used for the download extension.
+	Name string `json:"name"`
+	// MIME is the content type, e.g. "image/png".
+	MIME string `json:"mime"`
+	// Data is the encoded image bytes.
+	Data []byte `json:"data"`
+}
+
+// FileMeta starts a file transfer.
+type FileMeta struct {
+	// ID is the attachment id.
+	ID string `json:"id"`
+	// Name is the original file name.
+	Name string `json:"name"`
+	// MIME is the content type.
+	MIME string `json:"mime"`
+	// Size is the total number of bytes that will follow.
+	Size int64 `json:"size"`
+}
+
+// FileChunk carries a slice of a file's bytes.
+type FileChunk struct {
+	// ID is the attachment id this chunk belongs to.
+	ID string `json:"id"`
+	// Offset is the byte offset of Data within the file.
+	Offset int64 `json:"offset"`
+	// Data is the chunk payload.
+	Data []byte `json:"data"`
+}
+
+// FileEnd marks the end of a file transfer.
+type FileEnd struct {
+	ID string `json:"id"`
+}
+
+// MarshalJSON encodes v as compact JSON.
+func MarshalJSON(v any) ([]byte, error) { return json.Marshal(v) }
+
+// UnmarshalJSON decodes JSON into v.
+func UnmarshalJSON(data []byte, v any) error { return json.Unmarshal(data, v) }
+
+// Uint32 is a helper for building binary payloads.
+func Uint32(v uint32) []byte {
+	b := make([]byte, 4)
+	binary.BigEndian.PutUint32(b, v)
+	return b
+}

@@ -1,0 +1,407 @@
+// Package transport carries protocol frames over an encrypted TCP session.
+//
+// A session begins with a handshake that proves both peers hold the same
+// shared secret. After that, every frame is sealed with ChaCha20-Poly1305
+// using a key derived from that secret, with separate keys per direction.
+//
+// On the wire each blob is:
+//
+//	length(4) | ciphertext
+//
+// where ciphertext is the AEAD output of the framed protocol message.
+package transport
+
+import (
+	"context"
+	"crypto/cipher"
+	"crypto/rand"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"net"
+	"sync"
+	"time"
+
+	"golang.org/x/crypto/chacha20poly1305"
+
+	"lanmsg/internal/protocol"
+	"lanmsg/internal/secret"
+)
+
+// Errors returned by this package.
+var (
+	ErrHandshakeFailed = errors.New("transport: handshake failed")
+	ErrClosed          = errors.New("transport: session closed")
+)
+
+// Directional key labels. The two directions use distinct keys so that a
+// frame can never be reflected back at its sender.
+const (
+	keyPurposeClientToServer = "lanmsg-c2s-v1"
+	keyPurposeServerToClient = "lanmsg-s2c-v1"
+)
+
+// connCipher seals and opens blobs on one direction of a connection.
+type connCipher struct {
+	aead cipher.AEAD
+	seq  uint64
+}
+
+// seal encrypts plaintext and returns the ciphertext blob.
+//
+// The nonce is prepended to the blob so that the receiver can open it
+// without any additional state.
+func (c *connCipher) seal(plaintext []byte) ([]byte, error) {
+	nonce := c.nextNonce()
+	body := c.aead.Seal(nil, nonce[:], plaintext, nil)
+	out := make([]byte, 0, len(nonce)+len(body))
+	out = append(out, nonce[:]...)
+	out = append(out, body...)
+	return out, nil
+}
+
+// open decrypts a ciphertext blob produced by seal.
+func (c *connCipher) open(blob []byte) ([]byte, error) {
+	if len(blob) < chacha20poly1305.NonceSize+chacha20poly1305.Overhead {
+		return nil, fmt.Errorf("transport: short ciphertext")
+	}
+	var nonce [chacha20poly1305.NonceSize]byte
+	copy(nonce[:], blob[:chacha20poly1305.NonceSize])
+	body := blob[chacha20poly1305.NonceSize:]
+	plain, err := c.aead.Open(nil, nonce[:], body, nil)
+	if err != nil {
+		return nil, fmt.Errorf("transport: decrypt: %w", err)
+	}
+	return plain, nil
+}
+
+// nextNonce returns the next counter value, encoded into the tail of the
+// 24-byte nonce. The leading bytes are left zero: the key is unique per
+// session, so only the counter needs to vary.
+func (c *connCipher) nextNonce() [chacha20poly1305.NonceSize]byte {
+	var nonce [chacha20poly1305.NonceSize]byte
+	binary.BigEndian.PutUint64(nonce[chacha20poly1305.NonceSize-8:], c.seq)
+	c.seq++
+	return nonce
+}
+
+// Session is an encrypted, framed connection to a peer.
+type Session struct {
+	conn net.Conn
+
+	// salt binds this session's keys to this specific handshake.
+	salt []byte
+
+	writeMu sync.Mutex
+	writeC  *connCipher
+
+	readMu sync.Mutex
+	readC  *connCipher
+
+	closeOnce sync.Once
+	closed    chan struct{}
+}
+
+// HandshakeInfo describes a peer.
+type HandshakeInfo struct {
+	NodeID      string `json:"nodeId"`
+	Name        string `json:"name"`
+	Platform    string `json:"platform"`
+	Fingerprint string `json:"fingerprint"`
+}
+
+// clientHandshake performs the connecting side of the handshake.
+//
+// It returns the handshake nonces so that the session keys can be bound to
+// this specific connection.
+func clientHandshake(conn net.Conn, sec *secret.Secret, me HandshakeInfo) (HandshakeInfo, []byte, []byte, error) {
+	nonce, err := secret.Nonce()
+	if err != nil {
+		return HandshakeInfo{}, nil, nil, err
+	}
+	hello := protocol.Hello{
+		Version:     protocol.Version,
+		NodeID:      me.NodeID,
+		Name:        me.Name,
+		Platform:    me.Platform,
+		Fingerprint: sec.Fingerprint(),
+		Nonce:       nonce,
+		Proof:       sec.Proof(nonce),
+	}
+	payload, err := protocol.MarshalJSON(hello)
+	if err != nil {
+		return HandshakeInfo{}, nil, nil, err
+	}
+	if err := protocol.WriteFrame(conn, protocol.Frame{Type: protocol.TypeHello, Payload: payload}); err != nil {
+		return HandshakeInfo{}, nil, nil, err
+	}
+
+	if err := conn.SetReadDeadline(time.Now().Add(15 * time.Second)); err != nil {
+		return HandshakeInfo{}, nil, nil, err
+	}
+	frame, err := protocol.ReadFrame(conn)
+	if err != nil {
+		return HandshakeInfo{}, nil, nil, fmt.Errorf("%w: read ack: %s", ErrHandshakeFailed, err)
+	}
+	conn.SetReadDeadline(time.Time{})
+	if frame.Type != protocol.TypeHelloAck {
+		return HandshakeInfo{}, nil, nil, fmt.Errorf("%w: unexpected frame %s", ErrHandshakeFailed, frame.Type)
+	}
+	var ack protocol.HelloAck
+	if err := protocol.UnmarshalJSON(frame.Payload, &ack); err != nil {
+		return HandshakeInfo{}, nil, nil, fmt.Errorf("%w: %s", ErrHandshakeFailed, err)
+	}
+	if !ack.Accepted {
+		reason := ack.Reason
+		if reason == "" {
+			reason = "对方拒绝了连接"
+		}
+		return HandshakeInfo{}, nil, nil, fmt.Errorf("%w: %s", ErrHandshakeFailed, reason)
+	}
+	if ack.Version != protocol.Version {
+		return HandshakeInfo{}, nil, nil, fmt.Errorf("%w: 对方协议版本 %d", ErrHandshakeFailed, ack.Version)
+	}
+	// The peer must prove it holds the same secret.
+	if err := sec.VerifyProof(ack.Nonce, ack.Proof); err != nil {
+		return HandshakeInfo{}, nil, nil, fmt.Errorf("%w: %s", ErrHandshakeFailed, err)
+	}
+	return HandshakeInfo{
+		NodeID:      ack.NodeID,
+		Name:        ack.Name,
+		Platform:    ack.Platform,
+		Fingerprint: ack.Fingerprint,
+	}, nonce, ack.Nonce, nil
+}
+
+// serverHandshake performs the accepting side of the handshake.
+//
+// approve is consulted only after the client's proof has been verified, so a
+// node without the shared secret is rejected before the user is asked.
+func serverHandshake(conn net.Conn, sec *secret.Secret, me HandshakeInfo, approve func(HandshakeInfo) (bool, string)) (HandshakeInfo, []byte, []byte, error) {
+	conn.SetReadDeadline(time.Now().Add(15 * time.Second))
+	frame, err := protocol.ReadFrame(conn)
+	if err != nil {
+		return HandshakeInfo{}, nil, nil, fmt.Errorf("%w: read hello: %s", ErrHandshakeFailed, err)
+	}
+	conn.SetReadDeadline(time.Time{})
+	if frame.Type != protocol.TypeHello {
+		return HandshakeInfo{}, nil, nil, fmt.Errorf("%w: unexpected frame %s", ErrHandshakeFailed, frame.Type)
+	}
+	var hello protocol.Hello
+	if err := protocol.UnmarshalJSON(frame.Payload, &hello); err != nil {
+		return HandshakeInfo{}, nil, nil, fmt.Errorf("%w: %s", ErrHandshakeFailed, err)
+	}
+	if hello.Version != protocol.Version {
+		return HandshakeInfo{}, nil, nil, fmt.Errorf("%w: 对方协议版本 %d", ErrHandshakeFailed, hello.Version)
+	}
+	if err := sec.VerifyProof(hello.Nonce, hello.Proof); err != nil {
+		ack := protocol.HelloAck{Accepted: false, Reason: "密钥不匹配"}
+		payload, _ := protocol.MarshalJSON(ack)
+		protocol.WriteFrame(conn, protocol.Frame{Type: protocol.TypeHelloAck, Payload: payload})
+		return HandshakeInfo{}, nil, nil, fmt.Errorf("%w: 密钥不匹配", ErrHandshakeFailed)
+	}
+
+	peer := HandshakeInfo{
+		NodeID:      hello.NodeID,
+		Name:        hello.Name,
+		Platform:    hello.Platform,
+		Fingerprint: hello.Fingerprint,
+	}
+	ok, reason := approve(peer)
+	if !ok {
+		ack := protocol.HelloAck{Accepted: false, Reason: reason}
+		payload, _ := protocol.MarshalJSON(ack)
+		protocol.WriteFrame(conn, protocol.Frame{Type: protocol.TypeHelloAck, Payload: payload})
+		return peer, nil, nil, fmt.Errorf("%w: %s", ErrHandshakeFailed, reason)
+	}
+
+	nonce, err := secret.Nonce()
+	if err != nil {
+		return peer, nil, nil, err
+	}
+	ack := protocol.HelloAck{
+		Accepted:    true,
+		Version:     protocol.Version,
+		NodeID:      me.NodeID,
+		Name:        me.Name,
+		Platform:    me.Platform,
+		Fingerprint: sec.Fingerprint(),
+		Nonce:       nonce,
+		Proof:       sec.Proof(nonce),
+	}
+	payload, err := protocol.MarshalJSON(ack)
+	if err != nil {
+		return peer, nil, nil, err
+	}
+	if err := protocol.WriteFrame(conn, protocol.Frame{Type: protocol.TypeHelloAck, Payload: payload}); err != nil {
+		return peer, nil, nil, err
+	}
+	return peer, hello.Nonce, nonce, nil
+}
+
+// Dial opens an encrypted session to a peer.
+func Dial(ctx context.Context, addr string, sec *secret.Secret, me HandshakeInfo) (*Session, HandshakeInfo, error) {
+	d := net.Dialer{Timeout: 8 * time.Second}
+	conn, err := d.DialContext(ctx, "tcp", addr)
+	if err != nil {
+		return nil, HandshakeInfo{}, fmt.Errorf("transport: dial %s: %w", addr, err)
+	}
+	peer, clientNonce, serverNonce, err := clientHandshake(conn, sec, me)
+	if err != nil {
+		conn.Close()
+		return nil, HandshakeInfo{}, err
+	}
+	s, err := newSession(conn, sec, true, clientNonce, serverNonce)
+	if err != nil {
+		conn.Close()
+		return nil, HandshakeInfo{}, err
+	}
+	return s, peer, nil
+}
+
+// Accept completes the server side of the handshake and returns a session.
+func Accept(conn net.Conn, sec *secret.Secret, me HandshakeInfo, approve func(HandshakeInfo) (bool, string)) (*Session, HandshakeInfo, error) {
+	peer, clientNonce, serverNonce, err := serverHandshake(conn, sec, me, approve)
+	if err != nil {
+		return nil, peer, err
+	}
+	s, err := newSession(conn, sec, false, clientNonce, serverNonce)
+	if err != nil {
+		return nil, peer, err
+	}
+	return s, peer, nil
+}
+
+// newSession builds the cipher pair for an established connection.
+//
+// The session keys are derived from the shared secret *and* both handshake
+// nonces. Binding the nonces in means every connection uses a fresh key, so
+// the per-frame counter can never repeat a nonce across sessions.
+func newSession(conn net.Conn, sec *secret.Secret, isClient bool, clientNonce, serverNonce []byte) (*Session, error) {
+	salt := make([]byte, 0, len(clientNonce)+len(serverNonce))
+	salt = append(salt, clientNonce...)
+	salt = append(salt, serverNonce...)
+
+	c2sKey, err := sec.DeriveKeyWithSalt(keyPurposeClientToServer, salt)
+	if err != nil {
+		return nil, err
+	}
+	s2cKey, err := sec.DeriveKeyWithSalt(keyPurposeServerToClient, salt)
+	if err != nil {
+		return nil, err
+	}
+	c2s, err := chacha20poly1305.New(c2sKey)
+	if err != nil {
+		return nil, err
+	}
+	s2c, err := chacha20poly1305.New(s2cKey)
+	if err != nil {
+		return nil, err
+	}
+	s := &Session{conn: conn, closed: make(chan struct{}), salt: salt}
+	if isClient {
+		s.writeC = &connCipher{aead: c2s}
+		s.readC = &connCipher{aead: s2c}
+	} else {
+		s.writeC = &connCipher{aead: s2c}
+		s.readC = &connCipher{aead: c2s}
+	}
+	return s, nil
+}
+
+// Write encrypts and sends a frame.
+func (s *Session) Write(frame protocol.Frame) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	sealed, err := s.writeC.seal(frame.Encode())
+	if err != nil {
+		return err
+	}
+	out := make([]byte, 4+len(sealed))
+	binary.BigEndian.PutUint32(out[:4], uint32(len(sealed)))
+	copy(out[4:], sealed)
+	if _, err := s.conn.Write(out); err != nil {
+		return err
+	}
+	return nil
+}
+
+// Read receives and decrypts the next frame.
+func (s *Session) Read() (protocol.Frame, error) {
+	s.readMu.Lock()
+	defer s.readMu.Unlock()
+
+	plain, err := s.readBlob()
+	if err != nil {
+		return protocol.Frame{}, err
+	}
+	return decodePlainFrame(plain)
+}
+
+// readBlob reads one length-prefixed ciphertext blob.
+func (s *Session) readBlob() ([]byte, error) {
+	var lenBuf [4]byte
+	if _, err := readFull(s.conn, lenBuf[:]); err != nil {
+		return nil, err
+	}
+	n := binary.BigEndian.Uint32(lenBuf[:])
+	if n == 0 || n > protocol.MaxPayload+256 {
+		return nil, fmt.Errorf("transport: bad blob length %d", n)
+	}
+	ciphertext := make([]byte, n)
+	if _, err := readFull(s.conn, ciphertext); err != nil {
+		return nil, err
+	}
+	return s.readC.open(ciphertext)
+}
+
+// readFull reads exactly len(buf) bytes.
+func readFull(r net.Conn, buf []byte) (int, error) {
+	total := 0
+	for total < len(buf) {
+		n, err := r.Read(buf[total:])
+		total += n
+		if err != nil {
+			return total, err
+		}
+	}
+	return total, nil
+}
+
+// decodePlainFrame parses a decrypted protocol frame.
+func decodePlainFrame(plain []byte) (protocol.Frame, error) {
+	if len(plain) < protocol.HeaderSize {
+		return protocol.Frame{}, fmt.Errorf("transport: truncated frame")
+	}
+	return protocol.Frame{
+		Type:    protocol.Type(plain[3]),
+		Flags:   plain[4],
+		Payload: plain[protocol.HeaderSize:],
+	}, nil
+}
+
+// Close ends the session.
+func (s *Session) Close() error {
+	s.closeOnce.Do(func() {
+		close(s.closed)
+		s.conn.Close()
+	})
+	return nil
+}
+
+// Done reports when the session has been closed.
+func (s *Session) Done() <-chan struct{} { return s.closed }
+
+// RemoteAddr returns the remote address of the underlying connection.
+func (s *Session) RemoteAddr() net.Addr { return s.conn.RemoteAddr() }
+
+// RandomID returns a short random identifier for messages and attachments.
+func RandomID() string {
+	b := make([]byte, 12)
+	rand.Read(b)
+	return fmt.Sprintf("%x", b)
+}
+
+// sessionSalt returns the handshake salt a session's keys were derived from.
+func sessionSalt(s *Session) []byte { return s.salt }

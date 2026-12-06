@@ -1,0 +1,19 @@
+# Build output
+/bin/
+/dist/
+*.exe
+*.dmg
+*.app
+
+# Wails generated
+/cmd/lanmsg/frontend/bindings/
+/cmd/lanmsg/frontend/wailsjs/
+
+# Go
+*.test
+*.out
+
+# Editors
+.DS_Store
+.idea/
+.vscode/

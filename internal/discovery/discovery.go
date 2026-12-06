@@ -1,0 +1,222 @@
+// Package discovery advertises this node on the LAN and finds other nodes.
+//
+// Nodes are found over mDNS (DNS-SD). There is no pairing step: every node
+// that runs lanmsg announces itself, and any node that holds the same shared
+// secret can connect.
+//
+// The shared secret is what makes an announced node trustworthy. The
+// fingerprint is published in the TXT record so that a node can tell a
+// peer with a matching secret from one with a different one, and refuse the
+// connection before the user is even asked.
+package discovery
+
+import (
+	"context"
+	"fmt"
+	"net"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/grandcat/zeroconf"
+)
+
+// ServiceType is the DNS-SD service type lanmsg nodes advertise.
+const ServiceType = "_lanmsg._tcp"
+
+// Domain is the DNS-SD domain used for lanmsg.
+const Domain = "local."
+
+// TXT record keys.
+const (
+	TXTNodeID      = "id"
+	TXTName        = "name"
+	TXTPlatform    = "platform"
+	TXTPort        = "port"
+	TXTVersion     = "v"
+	TXTFingerprint = "fp"
+)
+
+// Peer is a discovered node.
+type Peer struct {
+	ID          string
+	Name        string
+	Platform    string
+	Fingerprint string
+	Version     int
+	Addresses   []string
+	Port        int
+
+	// LastSeen is the time the peer was last observed.
+	LastSeen time.Time
+}
+
+// Address returns the peer's preferred dial address.
+func (p Peer) Address() string {
+	if len(p.Addresses) == 0 {
+		return ""
+	}
+	return net.JoinHostPort(p.Addresses[0], strconv.Itoa(p.Port))
+}
+
+// Discoverer advertises this node and watches for others.
+type Discoverer struct {
+	mu       sync.Mutex
+	server   *zeroconf.Server
+	peers    map[string]Peer
+	onChange func(Peer, bool) // peer, appeared
+	closed   bool
+}
+
+// New creates a Discoverer that announces this node under the given identity.
+func New(nodeID, name, platform, fingerprint string, port int, version int) (*Discoverer, error) {
+	d := &Discoverer{peers: map[string]Peer{}}
+	txt := []string{
+		TXTNodeID + "=" + nodeID,
+		TXTName + "=" + name,
+		TXTPlatform + "=" + platform,
+		TXTPort + "=" + strconv.Itoa(port),
+		TXTVersion + "=" + strconv.Itoa(version),
+		TXTFingerprint + "=" + fingerprint,
+	}
+	// Passing nil interfaces lets zeroconf use every usable interface.
+	server, err := zeroconf.Register(
+		nodeID,
+		ServiceType,
+		Domain,
+		port,
+		txt,
+		nil,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("discovery: register: %w", err)
+	}
+	d.server = server
+	return d, nil
+}
+
+// Browse starts looking for other lanmsg nodes.
+//
+// The callback fires with appeared=true for a newly seen peer.
+func (d *Discoverer) Browse(ctx context.Context, onChange func(Peer, bool)) {
+	d.mu.Lock()
+	d.onChange = onChange
+	d.mu.Unlock()
+
+	entries := make(chan *zeroconf.ServiceEntry, 32)
+	browseCtx, cancel := context.WithCancel(ctx)
+
+	resolver, err := zeroconf.NewResolver()
+	if err != nil {
+		cancel()
+		return
+	}
+
+	go func() {
+		for entry := range entries {
+			p, ok := entryToPeer(entry)
+			if !ok {
+				continue
+			}
+			d.mu.Lock()
+			_, known := d.peers[p.ID]
+			d.peers[p.ID] = p
+			cb := d.onChange
+			d.mu.Unlock()
+			if cb != nil && !known {
+				cb(p, true)
+			}
+		}
+	}()
+
+	go func() {
+		defer cancel()
+		resolver.Browse(browseCtx, ServiceType, Domain, entries)
+	}()
+
+	go func() {
+		<-browseCtx.Done()
+		close(entries)
+	}()
+}
+
+// entryToPeer converts a DNS-SD entry into a Peer.
+func entryToPeer(entry *zeroconf.ServiceEntry) (Peer, bool) {
+	if entry == nil {
+		return Peer{}, false
+	}
+	p := Peer{
+		Name:      entry.Instance,
+		Addresses: ipStrings(entry.AddrIPv4),
+		Port:      entry.Port,
+		LastSeen:  time.Now(),
+	}
+	if len(p.Addresses) == 0 {
+		p.Addresses = ipStrings(entry.AddrIPv6)
+	}
+	for _, txt := range entry.Text {
+		switch {
+		case strings.HasPrefix(txt, TXTNodeID+"="):
+			p.ID = strings.TrimPrefix(txt, TXTNodeID+"=")
+		case strings.HasPrefix(txt, TXTName+"="):
+			p.Name = strings.TrimPrefix(txt, TXTName+"=")
+		case strings.HasPrefix(txt, TXTPlatform+"="):
+			p.Platform = strings.TrimPrefix(txt, TXTPlatform+"=")
+		case strings.HasPrefix(txt, TXTPort+"="):
+			if v, err := strconv.Atoi(strings.TrimPrefix(txt, TXTPort+"=")); err == nil {
+				p.Port = v
+			}
+		case strings.HasPrefix(txt, TXTVersion+"="):
+			if v, err := strconv.Atoi(strings.TrimPrefix(txt, TXTVersion+"=")); err == nil {
+				p.Version = v
+			}
+		case strings.HasPrefix(txt, TXTFingerprint+"="):
+			p.Fingerprint = strings.TrimPrefix(txt, TXTFingerprint+"=")
+		}
+	}
+	if p.ID == "" {
+		return Peer{}, false
+	}
+	return p, true
+}
+
+// ipStrings converts IP addresses to strings.
+func ipStrings(ips []net.IP) []string {
+	out := make([]string, 0, len(ips))
+	for _, ip := range ips {
+		if ip == nil {
+			continue
+		}
+		out = append(out, ip.String())
+	}
+	return out
+}
+
+// Peers returns the currently known peers.
+func (d *Discoverer) Peers() []Peer {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	out := make([]Peer, 0, len(d.peers))
+	for _, p := range d.peers {
+		out = append(out, p)
+	}
+	return out
+}
+
+// Close stops advertising and browsing.
+func (d *Discoverer) Close() error {
+	d.mu.Lock()
+	if d.closed {
+		d.mu.Unlock()
+		return nil
+	}
+	d.closed = true
+	server := d.server
+	d.mu.Unlock()
+
+	if server != nil {
+		server.Shutdown()
+	}
+	return nil
+}
