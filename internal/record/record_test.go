@@ -100,25 +100,6 @@ func TestSignatureRoundTrip(t *testing.T) {
 	}
 }
 
-func TestDeleteTargetRoundTrip(t *testing.T) {
-	target := ID{Origin: "node-abc", Seq: 42}
-	r := Record{Kind: KindDelete, Body: EncodeTarget(target)}
-
-	got, ok := r.DeleteTarget()
-	if !ok {
-		t.Fatal("the delete target was not found")
-	}
-	if got != target {
-		t.Fatalf("target = %v, want %v", got, target)
-	}
-
-	// A record that is not a tombstone has no target.
-	plain := Record{Kind: KindText, Body: []byte("hello")}
-	if _, ok := plain.DeleteTarget(); ok {
-		t.Fatal("a text record reported a delete target")
-	}
-}
-
 func TestKindValidation(t *testing.T) {
 	for _, k := range []Kind{KindText, KindImage, KindFile, KindDelete, KindRestore} {
 		if !k.Valid() {

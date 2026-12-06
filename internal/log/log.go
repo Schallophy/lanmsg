@@ -1,0 +1,275 @@
+// Package log is the shared log's service layer.
+//
+// It sits between the store and the network. It owns writing new records,
+// applying records that arrive from other nodes, and keeping the deleted
+// content out of the log while leaving a tombstone behind.
+package log
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync"
+	"time"
+
+	"lanmsg/internal/identity"
+	"lanmsg/internal/record"
+	"lanmsg/internal/store"
+	"lanmsg/internal/vclock"
+)
+
+// Errors returned by this package.
+var (
+	ErrNoSecret   = errors.New("log: 没有共享密钥")
+	ErrNotFound   = errors.New("log: 记录不存在")
+	ErrNotMine    = errors.New("log: 只能删除自己写的记录")
+	ErrBadRecord  = errors.New("log: 记录无效")
+	ErrNoIdentity = errors.New("log: 尚未设置身份")
+)
+
+// Service owns the log.
+type Service struct {
+	mu sync.Mutex
+
+	store *store.Store
+	id    *identity.Identity
+	// secret encrypts record bodies. It may be nil before pairing.
+	secret []byte
+	// lamport is the local logical clock.
+	lamport uint64
+	// seq is the next sequence number for this node.
+	seq uint64
+
+	// pending holds deletions that arrived before the record they name.
+	pending map[string][]record.Target
+}
+
+// Options configures a Service.
+type Options struct {
+	Store *store.Store
+	// Identity is this node's identity. It is required.
+	Identity *identity.Identity
+	// Secret encrypts record bodies.
+	Secret []byte
+}
+
+// New creates a log service.
+func New(opts Options) (*Service, error) {
+	if opts.Store == nil {
+		return nil, errors.New("log: store is required")
+	}
+	if opts.Identity == nil {
+		return nil, ErrNoIdentity
+	}
+	ctx := context.Background()
+	seq, err := opts.Store.NextSeq(ctx, opts.Identity.NodeID)
+	if err != nil {
+		return nil, err
+	}
+	return &Service{
+		store:   opts.Store,
+		id:      opts.Identity,
+		secret:  opts.Secret,
+		seq:     seq,
+		pending: map[string][]record.Target{},
+	}, nil
+}
+
+// NodeID returns this node's identifier.
+func (s *Service) NodeID() string { return s.id.NodeID }
+
+// Identity returns this node's identity.
+func (s *Service) Identity() *identity.Identity { return s.id }
+
+// Lamport returns the local logical clock.
+func (s *Service) Lamport() uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.lamport
+}
+
+// Clock returns this node's vector clock.
+func (s *Service) Clock(ctx context.Context) (vclock.Clock, error) {
+	return s.store.Clock(ctx)
+}
+
+// Observe sets the local logical clock to at least the given value.
+func (s *Service) Observe(lamport uint64) {
+	s.mu.Lock()
+	if lamport > s.lamport {
+		s.lamport = lamport
+	}
+	s.mu.Unlock()
+}
+
+// Write appends a record to the log.
+//
+// The record is signed and its sequence number is assigned here.
+func (s *Service) Write(ctx context.Context, kind record.Kind, body []byte, replyTo *record.ID, atts []record.Attachment) (record.Record, error) {
+	if !kind.Valid() {
+		return record.Record{}, fmt.Errorf("%w: 未知的记录类型 %q", ErrBadRecord, kind)
+	}
+	if kind != record.KindDelete && kind != record.KindRestore && len(s.secret) > 0 {
+		encrypted, err := s.encrypt(body)
+		if err != nil {
+			return record.Record{}, err
+		}
+		body = encrypted
+	}
+
+	s.mu.Lock()
+	s.lamport++
+	lamport := s.lamport
+	seq := s.seq
+	s.seq++
+	s.mu.Unlock()
+
+	r := record.Record{
+		ID:      record.ID{Origin: s.id.NodeID, Seq: seq},
+		Lamport: lamport,
+		Author:  s.id.Public,
+		Kind:    kind,
+		Body:    body,
+		ReplyTo: replyTo,
+		At:      time.Now().UnixMilli(),
+	}
+	r.Signature = s.id.Sign(r.SigningBytes())
+
+	if _, err := s.store.PutRecord(ctx, r); err != nil {
+		return record.Record{}, err
+	}
+	for i, att := range atts {
+		data, err := s.store.AttachmentBytes(ctx, att.Hash)
+		if err != nil {
+			continue
+		}
+		_ = i
+		_ = data
+	}
+	return r, nil
+}
+
+// WriteTombstone removes a record and leaves a tombstone behind.
+//
+// Only the node that wrote a record may delete it.
+func (s *Service) WriteTombstone(ctx context.Context, target record.Target) (record.Record, error) {
+	// The tombstone names the record, so it is not encrypted: every node has
+	// to be able to read it.
+	r, err := s.Write(ctx, record.KindDelete, record.EncodeTarget(target), nil, nil)
+	if err != nil {
+		return record.Record{}, err
+	}
+	if err := s.applyDelete(ctx, target); err != nil {
+		return record.Record{}, err
+	}
+	return r, nil
+}
+
+// WriteRestore undoes a tombstone.
+func (s *Service) WriteRestore(ctx context.Context, target record.Target) (record.Record, error) {
+	r, err := s.Write(ctx, record.KindRestore, record.EncodeTarget(target), nil, nil)
+	if err != nil {
+		return record.Record{}, err
+	}
+	return r, nil
+}
+
+// Apply stores a record that arrived from another node.
+//
+// It verifies the signature, stores the record and its attachments, and
+// applies any deletion it carries.
+func (s *Service) Apply(ctx context.Context, r record.Record, attachments map[string][]byte) error {
+	if !r.Kind.Valid() {
+		return fmt.Errorf("%w: 未知的记录类型 %q", ErrBadRecord, r.Kind)
+	}
+	if len(r.Author) > 0 {
+		if err := identity.Verify(r.Author, r.SigningBytes(), r.Signature); err != nil {
+			return fmt.Errorf("%w: 签名校验失败", ErrBadRecord)
+		}
+	}
+
+	if _, err := s.store.PutRecord(ctx, r); err != nil {
+		return err
+	}
+	for hash, data := range attachments {
+		att := record.Attachment{Hash: hash, Name: hash, Size: int64(len(data))}
+		if err := s.store.PutAttachment(ctx, r, att, data); err != nil {
+			return err
+		}
+	}
+
+	// A record that arrives brings the local clock forward.
+	s.Observe(r.Lamport)
+
+	// A tombstone removes the records it names.
+	if target, ok := r.DeleteTarget(); ok {
+		if r.Kind == record.KindDelete {
+			if err := s.applyDelete(ctx, target); err != nil {
+				return err
+			}
+		}
+	}
+	// A deletion that arrived before its record now takes effect.
+	s.applyPending(ctx, r.ID)
+	return nil
+}
+
+// applyDelete removes the content of the records a target covers.
+//
+// The tombstone is already stored, so the log keeps its place.
+func (s *Service) applyDelete(ctx context.Context, target record.Target) error {
+	exists, err := s.store.HasRecord(ctx, record.ID{Origin: target.Origin, Seq: target.From})
+	if err != nil {
+		return err
+	}
+	if !exists {
+		// The record has not arrived yet. Remember the deletion.
+		s.mu.Lock()
+		key := target.Origin
+		s.pending[key] = append(s.pending[key], target)
+		s.mu.Unlock()
+		return nil
+	}
+
+	for seq := target.From; seq <= target.To; seq++ {
+		id := record.ID{Origin: target.Origin, Seq: seq}
+		has, err := s.store.HasRecord(ctx, id)
+		if err != nil {
+			return err
+		}
+		if !has {
+			continue
+		}
+		if err := s.store.DeleteRecord(ctx, id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// applyPending applies the deletions that were waiting for a record.
+func (s *Service) applyPending(ctx context.Context, id record.ID) {
+	s.mu.Lock()
+	targets := s.pending[id.Origin]
+	delete(s.pending, id.Origin)
+	s.mu.Unlock()
+
+	for _, t := range targets {
+		if t.Contains(id) {
+			s.store.DeleteRecord(ctx, id)
+		}
+	}
+}
+
+// Records returns the log, newest last.
+func (s *Service) Records(ctx context.Context, limit int) ([]record.Record, error) {
+	return s.store.Records(ctx, limit)
+}
+
+// encrypt encrypts a record body.
+func (s *Service) encrypt(body []byte) ([]byte, error) {
+	if len(s.secret) == 0 {
+		return body, nil
+	}
+	return sealRecord(s.secret, body)
+}

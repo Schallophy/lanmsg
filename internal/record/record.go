@@ -133,18 +133,54 @@ func (r Record) SigningBytes() []byte {
 	return buf
 }
 
-// DeleteTarget returns the record a tombstone names.
+// Target is what a tombstone removes.
+//
+// It covers a range of sequence numbers from one node, so that deleting a
+// run of records takes one tombstone rather than one per record. A tombstone
+// for a single record is the range with From == To.
+type Target struct {
+	// Origin is the node whose records are removed.
+	Origin string
+	// From is the first sequence number that is removed.
+	From uint64
+	// To is the last sequence number that is removed.
+	To uint64
+}
+
+// Single reports whether the target covers exactly one record.
+func (t Target) Single() bool { return t.From == t.To }
+
+// Count returns how many records the target covers.
+func (t Target) Count() uint64 {
+	if t.To < t.From {
+		return 0
+	}
+	return t.To - t.From + 1
+}
+
+// Contains reports whether a record is inside the target.
+func (t Target) Contains(id ID) bool {
+	return id.Origin == t.Origin && id.Seq >= t.From && id.Seq <= t.To
+}
+
+// String renders the target for display.
+func (t Target) String() string {
+	if t.Single() {
+		return fmt.Sprintf("%s:%d", t.Origin, t.From)
+	}
+	return fmt.Sprintf("%s:%d-%d", t.Origin, t.From, t.To)
+}
+
+// DeleteTarget returns what a tombstone removes.
 //
 // It returns false for a record that is not a tombstone.
-func (r Record) DeleteTarget() (ID, bool) {
+func (r Record) DeleteTarget() (Target, bool) {
 	if r.Kind != KindDelete && r.Kind != KindRestore {
-		return ID{}, false
+		return Target{}, false
 	}
-	// The target is carried in the body, so that one record kind covers
-	// both deleting and restoring.
-	var target ID
-	if err := decodeTarget(r.Body, &target); err != nil {
-		return ID{}, false
+	var target Target
+	if err := DecodeTarget(r.Body, &target); err != nil {
+		return Target{}, false
 	}
 	return target, true
 }
@@ -169,28 +205,41 @@ var (
 )
 
 // encodeTarget writes a delete target into a body.
-func encodeTarget(target ID) []byte {
-	buf := make([]byte, 0, len(target.Origin)+8)
+//
+// The format is: origin length, origin bytes, from, to. All integers are
+// big endian.
+func encodeTarget(target Target) []byte {
+	buf := make([]byte, 0, len(target.Origin)+17)
+	buf = append(buf, byte(len(target.Origin)))
 	buf = append(buf, target.Origin...)
-	buf = binary.BigEndian.AppendUint64(buf, target.Seq)
+	buf = binary.BigEndian.AppendUint64(buf, target.From)
+	buf = binary.BigEndian.AppendUint64(buf, target.To)
 	return buf
 }
 
-// decodeTarget reads a delete target from a body.
-func decodeTarget(body []byte, out *ID) error {
-	if len(body) < 9 {
+// DecodeTarget reads a delete target from a body.
+//
+// A malformed target yields an error rather than a partial result.
+func DecodeTarget(body []byte, out *Target) error {
+	if len(body) < 1+16 {
 		return ErrBadTarget
 	}
-	// The origin length is implied by the remaining bytes.
-	originLen := len(body) - 8
-	out.Origin = string(body[:originLen])
-	out.Seq = binary.BigEndian.Uint64(body[originLen:])
+	originLen := int(body[0])
+	if len(body) < 1+originLen+16 {
+		return ErrBadTarget
+	}
+	out.Origin = string(body[1 : 1+originLen])
+	out.From = binary.BigEndian.Uint64(body[1+originLen : 1+originLen+8])
+	out.To = binary.BigEndian.Uint64(body[1+originLen+8 : 1+originLen+16])
+	if out.To < out.From {
+		return fmt.Errorf("%w: the range ends before it starts", ErrBadTarget)
+	}
 	return nil
 }
 
 // EncodeTarget writes a delete target into a body. It is used when a node
 // writes a tombstone.
-func EncodeTarget(target ID) []byte { return encodeTarget(target) }
+func EncodeTarget(target Target) []byte { return encodeTarget(target) }
 
 // HashOf returns the content hash of some bytes.
 //
