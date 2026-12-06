@@ -13,6 +13,31 @@ import (
 	"lanmsg/internal/record"
 )
 
+// StagingPath returns a path to write an attachment to, before it is
+// attached to a record.
+//
+// The frontend hands over images and files as data URLs, so they have to be
+// written to disk before they can be stored.
+func (s *Store) StagingPath(name string) (string, error) {
+	dir := filepath.Join(s.root, "staging")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", fmt.Errorf("store: create staging dir: %w", err)
+	}
+	safe := filepath.Base(name)
+	if safe == "" || safe == "." || safe == "/" {
+		safe = "file"
+	}
+	return filepath.Join(dir, safe), nil
+}
+
+// WriteStaged writes bytes to a staging path.
+func WriteStaged(path string, data []byte) error {
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		return fmt.Errorf("store: write staged file: %w", err)
+	}
+	return nil
+}
+
 // PutAttachment stores bytes under their content hash and links them to a
 // record.
 //

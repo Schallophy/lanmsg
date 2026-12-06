@@ -2,19 +2,20 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 
+	"lanmsg/internal/record"
+	"lanmsg/internal/secret"
 	"lanmsg/internal/store"
 )
 
-// newTestApp creates an App backed by a temporary store.
-func newTestApp(t *testing.T) *App {
+// newApp creates an app backed by a temporary store.
+func newApp(t *testing.T) *App {
 	t.Helper()
-	dir := t.TempDir()
-	st, err := store.OpenAt(dir)
+	st, err := store.OpenAt(t.TempDir())
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}
@@ -28,263 +29,263 @@ func newTestApp(t *testing.T) *App {
 	return a
 }
 
-// connectPair wires two apps together over a real TCP connection.
-func connectPair(t *testing.T, server, client *App) {
+// startApp creates an app with a shared secret and starts it.
+func startApp(t *testing.T, sec *secret.Secret) *App {
 	t.Helper()
-
-	ln := mustListen(t)
-	addr := ln.Addr().String()
-
-	// Accept in a loop: the readiness probe below also opens a connection.
-	go func() {
-		for {
-			conn, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			go server.handleInbound(conn)
+	a := newApp(t)
+	if sec != nil {
+		if err := a.SetInviteCode(sec.InviteCode()); err != nil {
+			t.Fatalf("set invite: %v", err)
 		}
-	}()
-
-	// Wait for the listener to be reachable.
-	waitForDial(t, addr)
-	if err := client.dialTestPeer(addr); err != nil {
-		t.Fatalf("dial: %v", err)
 	}
+	a.SetApprovalHandler(func(PeerView) ApprovalDecision { return ApprovalAllow })
+	if err := a.Start(context.Background()); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	return a
 }
 
-// waitForDial blocks until the address accepts connections.
-//
-// The probe connection is closed immediately and never speaks the protocol,
-// so the server treats it as a handshake that never completes.
-func waitForDial(t *testing.T, addr string) {
-	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		conn, err := netDial(addr)
-		if err == nil {
-			conn.Close()
-			return
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	t.Fatalf("could not reach %s", addr)
-}
-
-func TestTwoNodesExchangeText(t *testing.T) {
-	server := newTestApp(t)
-	client := newTestApp(t)
-
-	// Both nodes share a secret.
-	sec := newTestSecret(t)
-	server.setSecret(sec)
-	client.setSecret(sec)
-
-	// The server accepts the client without asking the user.
-	server.SetApprovalHandler(func(PeerView) ApprovalDecision { return ApprovalAllow })
-
-	connectPair(t, server, client)
-
-	// The client sends, the server receives.
-	if err := client.SendText(server.nodeID, "hello 世界"); err != nil {
-		t.Fatalf("SendText: %v", err)
+func TestWritingAMessagePutsItInTheLog(t *testing.T) {
+	a := newApp(t)
+	if err := a.Start(context.Background()); err != nil {
+		t.Fatalf("start: %v", err)
 	}
 
-	msg := waitForMessage(t, server, client.nodeID)
-	if msg.Body != "hello 世界" {
-		t.Fatalf("body = %q, want %q", msg.Body, "hello 世界")
-	}
-	if msg.Direction != store.DirectionIn {
-		t.Fatalf("direction = %s, want in", msg.Direction)
+	if err := a.SendText("hello", nil); err != nil {
+		t.Fatalf("send: %v", err)
 	}
 
-	// The server replies.
-	if err := server.SendText(client.nodeID, "pong"); err != nil {
-		t.Fatalf("SendText back: %v", err)
-	}
-
-	// The server replies. The client receives it, so from the client's side
-	// the direction is "in"; the conversation is keyed by the other node.
-	reply := waitForMessage(t, client, server.nodeID)
-	if reply.Body != "pong" {
-		t.Fatalf("reply = %q", reply.Body)
-	}
-	if reply.Direction != store.DirectionIn {
-		t.Fatalf("direction = %s, want in", reply.Direction)
-	}
-
-	// The client also has its own outgoing message in the same conversation.
-	out, err := client.store.ListMessages(context.Background(), server.nodeID, 50)
+	views, err := a.Records(100)
 	if err != nil {
 		t.Fatal(err)
 	}
-	found := false
-	for _, m := range out {
-		if m.Direction == store.DirectionOut && m.Body == "hello 世界" {
-			found = true
-		}
+	if len(views) != 1 {
+		t.Fatalf("records = %d, want 1", len(views))
 	}
-	if !found {
-		t.Fatal("the outgoing message is not in the conversation")
+	if views[0].Body != "hello" {
+		t.Fatalf("body = %q", views[0].Body)
 	}
-}
-
-func TestTwoNodesExchangeFile(t *testing.T) {
-	server := newTestApp(t)
-	client := newTestApp(t)
-
-	sec := newTestSecret(t)
-	server.setSecret(sec)
-	client.setSecret(sec)
-	server.SetApprovalHandler(func(PeerView) ApprovalDecision { return ApprovalAllow })
-
-	connectPair(t, server, client)
-
-	// The client writes a file and sends it.
-	src := filepath.Join(t.TempDir(), "report.log")
-	content := []byte("line one\nline two\n")
-	if err := os.WriteFile(src, content, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := client.SendFile(server.nodeID, src); err != nil {
-		t.Fatalf("SendFile: %v", err)
-	}
-
-	msg := waitForFileMessage(t, server, client.nodeID)
-	if msg.Kind != store.KindFile {
-		t.Fatalf("kind = %s, want file", msg.Kind)
-	}
-	if len(msg.Files) != 1 {
-		t.Fatalf("files = %d, want 1", len(msg.Files))
-	}
-	got, err := os.ReadFile(msg.Files[0].Path)
-	if err != nil {
-		t.Fatalf("read received file: %v", err)
-	}
-	if string(got) != string(content) {
-		t.Fatalf("content = %q, want %q", got, content)
-	}
-	if msg.Files[0].Size != int64(len(content)) {
-		t.Fatalf("size = %d, want %d", msg.Files[0].Size, len(content))
+	if views[0].Kind != string(record.KindText) {
+		t.Fatalf("kind = %s", views[0].Kind)
 	}
 }
 
-func TestTwoNodesExchangeImage(t *testing.T) {
-	server := newTestApp(t)
-	client := newTestApp(t)
-
-	sec := newTestSecret(t)
-	server.setSecret(sec)
-	client.setSecret(sec)
-	server.SetApprovalHandler(func(PeerView) ApprovalDecision { return ApprovalAllow })
-
-	connectPair(t, server, client)
-
-	src := filepath.Join(t.TempDir(), "shot.png")
-	png := makePNG(t)
-	if err := os.WriteFile(src, png, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := client.SendImage(server.nodeID, src); err != nil {
-		t.Fatalf("SendImage: %v", err)
-	}
-
-	msg := waitForImageMessage(t, server, client.nodeID)
-	if len(msg.Files) != 1 {
-		t.Fatalf("files = %d, want 1", len(msg.Files))
-	}
-	if msg.Files[0].MIME != "image/png" {
-		t.Fatalf("mime = %s", msg.Files[0].MIME)
-	}
-	got, err := os.ReadFile(msg.Files[0].Path)
+func TestTheBodyIsEncryptedWithTheSecret(t *testing.T) {
+	sec, err := secret.New()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) == 0 {
-		t.Fatal("received image is empty")
+	a := startApp(t, sec)
+
+	if err := a.SendText("a private note", nil); err != nil {
+		t.Fatal(err)
+	}
+
+	// What is stored is not the text.
+	records, err := a.log.Records(context.Background(), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(records) != 1 {
+		t.Fatalf("records = %d", len(records))
+	}
+	if string(records[0].Body) == "a private note" {
+		t.Fatal("the body was stored in the clear")
+	}
+
+	// The GUI view decrypts it.
+	views, err := a.Records(100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if views[0].Body != "a private note" {
+		t.Fatalf("body = %q", views[0].Body)
 	}
 }
 
-func TestMismatchedSecretIsRefused(t *testing.T) {
-	server := newTestApp(t)
-	client := newTestApp(t)
+func TestDeletingARecordRemovesItsContent(t *testing.T) {
+	a := newApp(t)
+	if err := a.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 
-	server.setSecret(newTestSecret(t))
-	client.setSecret(newTestSecret(t))
-	server.SetApprovalHandler(func(PeerView) ApprovalDecision { return ApprovalAllow })
+	if err := a.SendText("to be deleted", nil); err != nil {
+		t.Fatal(err)
+	}
+	views, _ := a.Records(100)
+	if len(views) != 1 {
+		t.Fatalf("records = %d", len(views))
+	}
+	id, ok := parseID(views[0].ID)
+	if !ok {
+		t.Fatalf("the id %q does not parse", views[0].ID)
+	}
 
-	ln := mustListen(t)
-	addr := ln.Addr().String()
-	go func() {
-		for {
-			conn, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			go server.handleInbound(conn)
+	if err := a.DeleteRecord(id); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+
+	// The content is gone, but the tombstone is in the log.
+	views, _ = a.Records(100)
+	if len(views) != 2 {
+		t.Fatalf("records = %d, want 2", len(views))
+	}
+	for _, v := range views {
+		if v.ID == views[0].ID && v.Body == "to be deleted" {
+			t.Fatal("the content survived")
 		}
-	}()
-	waitForDial(t, addr)
+	}
+}
 
-	err := client.dialTestPeer(addr)
+func TestOnlyTheAuthorCanDeleteARecord(t *testing.T) {
+	a := newApp(t)
+	if err := a.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	err := a.DeleteRecord(record.ID{Origin: "someone-else", Seq: 1})
 	if err == nil {
-		t.Fatal("dial with a mismatched secret succeeded")
+		t.Fatal("another node's record was deleted")
 	}
 }
 
-// waitForMessage waits for an incoming text message.
-func waitForMessage(t *testing.T, a *App, peerID string) store.Message {
-	t.Helper()
-	deadline := time.Now().Add(8 * time.Second)
-	for time.Now().Before(deadline) {
-		msgs, err := a.store.ListMessages(context.Background(), peerID, 50)
-		if err == nil {
-			for _, m := range msgs {
-				if m.Direction == store.DirectionIn && m.Kind == store.KindText {
-					return m
-				}
-			}
-		}
-		time.Sleep(50 * time.Millisecond)
+func TestSendingAnImageStoresItsBytes(t *testing.T) {
+	a := newApp(t)
+	if err := a.Start(context.Background()); err != nil {
+		t.Fatal(err)
 	}
-	t.Fatalf("no message arrived from %s", peerID)
-	return store.Message{}
+
+	// A tiny PNG.
+	png := []byte("\x89PNG\r\n\x1a\n not really a png but it does not matter")
+	path := filepath.Join(t.TempDir(), "shot.png")
+	if err := os.WriteFile(path, png, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.SendImage(path); err != nil {
+		t.Fatalf("send image: %v", err)
+	}
+
+	views, _ := a.Records(100)
+	if len(views) != 1 {
+		t.Fatalf("records = %d", len(views))
+	}
+	if len(views[0].Files) != 1 {
+		t.Fatalf("files = %d, want 1", len(views[0].Files))
+	}
+	if views[0].Files[0].Name != "shot.png" {
+		t.Fatalf("name = %s", views[0].Files[0].Name)
+	}
+	if views[0].Files[0].ImageURL == "" {
+		t.Error("the image has no url")
+	}
 }
 
-// waitForFileMessage waits for an incoming file message.
-func waitForFileMessage(t *testing.T, a *App, peerID string) store.Message {
-	t.Helper()
-	deadline := time.Now().Add(8 * time.Second)
-	for time.Now().Before(deadline) {
-		msgs, err := a.store.ListMessages(context.Background(), peerID, 50)
-		if err == nil {
-			for _, m := range msgs {
-				if m.Direction == store.DirectionIn && m.Kind == store.KindFile && len(m.Files) > 0 {
-					return m
-				}
-			}
-		}
-		time.Sleep(50 * time.Millisecond)
+func TestSendingAFileStoresItsBytes(t *testing.T) {
+	a := newApp(t)
+	if err := a.Start(context.Background()); err != nil {
+		t.Fatal(err)
 	}
-	t.Fatalf("no file arrived from %s", peerID)
-	return store.Message{}
+
+	content := []byte("report line one\nline two\n")
+	path := filepath.Join(t.TempDir(), "report.log")
+	if err := os.WriteFile(path, content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := a.SendFile(path); err != nil {
+		t.Fatalf("send file: %v", err)
+	}
+
+	views, _ := a.Records(100)
+	if len(views) != 1 {
+		t.Fatalf("records = %d", len(views))
+	}
+	if views[0].Kind != string(record.KindFile) {
+		t.Fatalf("kind = %s", views[0].Kind)
+	}
+	if len(views[0].Files) != 1 {
+		t.Fatalf("files = %d", len(views[0].Files))
+	}
+	if views[0].Files[0].Size != int64(len(content)) {
+		t.Fatalf("size = %d, want %d", views[0].Files[0].Size, len(content))
+	}
 }
 
-// waitForImageMessage waits for an incoming image message.
-func waitForImageMessage(t *testing.T, a *App, peerID string) store.Message {
-	t.Helper()
-	deadline := time.Now().Add(8 * time.Second)
-	for time.Now().Before(deadline) {
-		msgs, err := a.store.ListMessages(context.Background(), peerID, 50)
-		if err == nil {
-			for _, m := range msgs {
-				if m.Direction == store.DirectionIn && len(m.Files) > 0 && m.Kind == store.KindText {
-					return m
-				}
-			}
-		}
-		time.Sleep(50 * time.Millisecond)
+func TestAnOversizedMessageIsRefused(t *testing.T) {
+	a := newApp(t)
+	if err := a.Start(context.Background()); err != nil {
+		t.Fatal(err)
 	}
-	t.Fatalf("no image arrived from %s", peerID)
-	return store.Message{}
+
+	huge := make([]byte, MaxTextSize+1)
+	for i := range huge {
+		huge[i] = 'x'
+	}
+	if err := a.SendText(string(huge), nil); err == nil {
+		t.Fatal("an oversized message was accepted")
+	}
+
+	// The log is untouched.
+	views, _ := a.Records(100)
+	if len(views) != 0 {
+		t.Fatalf("records = %d, want 0", len(views))
+	}
+}
+
+func TestTheIdentitySurvivesARestart(t *testing.T) {
+	dir := t.TempDir()
+
+	first, err := store.OpenAt(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := New(Options{Store: first})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	id, _ := a.Identity()
+	a.Close()
+	first.Close()
+
+	// A second run finds the same identity, so the records it writes keep
+	// the same origin.
+	second, err := store.OpenAt(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second.Close()
+	b, err := New(Options{Store: second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+
+	id2, _ := b.Identity()
+	if id != id2 {
+		t.Fatalf("the node id changed: %s -> %s", id, id2)
+	}
+	if a.PublicFingerprint() != b.PublicFingerprint() {
+		t.Fatal("the public key changed")
+	}
+}
+
+// parseID reads a record id written as "origin:seq".
+func parseID(s string) (record.ID, bool) {
+	for i := len(s) - 1; i >= 0; i-- {
+		if s[i] == ':' {
+			var seq uint64
+			if _, err := fmt.Sscanf(s[i+1:], "%d", &seq); err != nil {
+				return record.ID{}, false
+			}
+			return record.ID{Origin: s[:i], Seq: seq}, true
+		}
+	}
+	return record.ID{}, false
 }

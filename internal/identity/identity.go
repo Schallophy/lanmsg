@@ -87,6 +87,17 @@ func (i *Identity) Sign(msg []byte) []byte {
 	return ed25519.Sign(i.private, msg)
 }
 
+// Private returns the private key.
+//
+// It is used to store the identity between runs. The key must be protected
+// at rest; see the keychain.
+func (i *Identity) Private() ed25519.PrivateKey {
+	if i == nil {
+		return nil
+	}
+	return i.private
+}
+
 // Verify checks a signature against a public key.
 func Verify(pub ed25519.PublicKey, msg, sig []byte) error {
 	if len(pub) != ed25519.PublicKeySize {

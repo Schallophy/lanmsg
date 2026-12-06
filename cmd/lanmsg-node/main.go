@@ -1,6 +1,6 @@
 // Command lanmsg-node is a headless lanmsg node used for testing.
 //
-// It runs the same discovery, transport and store code as the GUI, but
+// It runs the same discovery, transport, log and store code as the GUI, but
 // without a window, and it prints what it sees. Running two of these on one
 // machine exercises real mDNS discovery and the real handshake.
 package main
@@ -79,14 +79,16 @@ func main() {
 		log.Fatalf("start: %v", err)
 	}
 
-	fmt.Printf("STARTED id=%s port=%d\n", mustID(core), core.Port())
+	id, nodeName := core.Identity()
+	fmt.Printf("STARTED id=%s name=%s port=%d\n", id, nodeName, core.Port())
 
 	go func() {
 		for ev := range core.Events() {
 			switch ev.Type {
 			case app.EventMessage:
 				if ev.Message != nil {
-					fmt.Printf("MESSAGE from=%s body=%q\n", ev.PeerID, ev.Message.Body)
+					fmt.Printf("MESSAGE from=%s kind=%s body=%q\n",
+						ev.Message.Origin, ev.Message.Kind, ev.Message.Body)
 				}
 			case app.EventConnected:
 				fmt.Printf("CONNECTED %s\n", ev.PeerID)
@@ -96,11 +98,7 @@ func main() {
 		}
 	}()
 
-	sig := make(chan os.Signal, 1)
-	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
-
-	// A send request arrives on stdin so that the harness can drive a
-	// conversation.
+	// A write request arrives on stdin so that the harness can drive the log.
 	go func() {
 		scanner := bufio.NewScanner(os.Stdin)
 		for scanner.Scan() {
@@ -108,49 +106,40 @@ func main() {
 			if line == "" {
 				continue
 			}
-			parts := strings.SplitN(line, " ", 2)
-			target := parts[0]
-			text := ""
-			if len(parts) > 1 {
-				text = parts[1]
-			}
-			// "img <target> <path>" sends an image, "file <target> <path>"
-			// sends a file, everything else is a text message.
-			if kind, rest, ok := strings.Cut(text, " "); ok {
+			// "img <path>" sends an image, "file <path>" a file, anything
+			// else is a text message.
+			if kind, rest, ok := strings.Cut(line, " "); ok {
 				path := strings.TrimSpace(rest)
 				switch kind {
 				case "img":
-					if err := core.SendImage(target, path); err != nil {
-						fmt.Printf("SEND-ERROR %s %v\n", target, err)
+					if err := core.SendImage(path); err != nil {
+						fmt.Printf("SEND-ERROR %v\n", err)
 					} else {
-						fmt.Printf("SENT-IMAGE %s %q\n", target, path)
+						fmt.Printf("SENT-IMAGE %q\n", path)
 					}
 					continue
 				case "file":
-					if err := core.SendFile(target, path); err != nil {
-						fmt.Printf("SEND-ERROR %s %v\n", target, err)
+					if err := core.SendFile(path); err != nil {
+						fmt.Printf("SEND-ERROR %v\n", err)
 					} else {
-						fmt.Printf("SENT-FILE %s %q\n", target, path)
+						fmt.Printf("SENT-FILE %q\n", path)
 					}
 					continue
 				}
 			}
-			if err := core.SendText(target, text); err != nil {
-				fmt.Printf("SEND-ERROR %s %v\n", target, err)
+			if err := core.SendText(line, nil); err != nil {
+				fmt.Printf("SEND-ERROR %v\n", err)
 			} else {
-				fmt.Printf("SENT %s %q\n", target, text)
+				fmt.Printf("SENT %q\n", line)
 			}
 		}
 	}()
 
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
 	select {
 	case <-sig:
 	case <-time.After(*timeout):
 	}
 	fmt.Println("STOPPED")
-}
-
-func mustID(a *app.App) string {
-	id, _ := a.Identity()
-	return id
 }

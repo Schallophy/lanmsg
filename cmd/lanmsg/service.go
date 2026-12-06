@@ -6,6 +6,7 @@ import (
 	"sync"
 
 	"lanmsg/internal/app"
+	"lanmsg/internal/record"
 )
 
 // Service is the object the frontend talks to.
@@ -20,7 +21,7 @@ type Service struct {
 	onEvent func(name string, data any)
 	// onAttachment makes a stored attachment fetchable by the webview.
 	onAttachment func(id, path, mime string)
-	// theme is the appearance the user picked: "system", "light" or "dark".
+	// theme is the appearance the user picked.
 	theme string
 }
 
@@ -33,6 +34,13 @@ func NewService() *Service {
 func (s *Service) SetApp(a *app.App) {
 	s.mu.Lock()
 	s.app = a
+	s.mu.Unlock()
+}
+
+// SetEventSink installs the callback used to push events to the frontend.
+func (s *Service) SetEventSink(fn func(name string, data any)) {
+	s.mu.Lock()
+	s.onEvent = fn
 	s.mu.Unlock()
 }
 
@@ -54,13 +62,6 @@ func (s *Service) registerAttachment(id, path, mime string) {
 	}
 }
 
-// SetEventSink installs the callback used to push events to the frontend.
-func (s *Service) SetEventSink(fn func(name string, data any)) {
-	s.mu.Lock()
-	s.onEvent = fn
-	s.mu.Unlock()
-}
-
 // emit pushes an event to the frontend.
 func (s *Service) emit(name string, data any) {
 	s.mu.Lock()
@@ -73,13 +74,17 @@ func (s *Service) emit(name string, data any) {
 
 // Status is the top-of-window status summary.
 type Status struct {
-	NodeID      string `json:"nodeId"`
-	NodeName    string `json:"nodeName"`
-	Fingerprint string `json:"fingerprint"`
-	HasSecret   bool   `json:"hasSecret"`
-	InviteCode  string `json:"inviteCode"`
-	AutoCopy    bool   `json:"autoCopy"`
-	Port        int    `json:"port"`
+	NodeID          string `json:"nodeId"`
+	NodeName        string `json:"nodeName"`
+	Fingerprint     string `json:"fingerprint"`
+	PublicFinger    string `json:"publicFingerprint"`
+	HasSecret       bool   `json:"hasSecret"`
+	InviteCode      string `json:"inviteCode"`
+	AutoCopy        bool   `json:"autoCopy"`
+	Port            int    `json:"port"`
+	RecordCount     int    `json:"recordCount"`
+	PeerCount       int    `json:"peerCount"`
+	AttachmentBytes int64  `json:"attachmentBytes"`
 }
 
 // Status returns the current status summary.
@@ -89,15 +94,20 @@ func (s *Service) Status() Status {
 		return Status{}
 	}
 	id, name := a.Identity()
-	return Status{
-		NodeID:      id,
-		NodeName:    name,
-		Fingerprint: a.Fingerprint(),
-		HasSecret:   a.HasSecret(),
-		InviteCode:  a.InviteCode(),
-		AutoCopy:    a.AutoCopyEnabled(),
-		Port:        a.Port(),
+	st := Status{
+		NodeID:       id,
+		NodeName:     name,
+		Fingerprint:  a.Fingerprint(),
+		PublicFinger: a.PublicFingerprint(),
+		HasSecret:    a.HasSecret(),
+		InviteCode:   a.InviteCode(),
+		AutoCopy:     a.AutoCopyEnabled(),
+		Port:         a.Port(),
 	}
+	if peers := a.Peers(); peers != nil {
+		st.PeerCount = len(peers)
+	}
+	return st
 }
 
 // Peers returns the known peers.
@@ -109,63 +119,56 @@ func (s *Service) Peers() []app.PeerView {
 	return a.Peers()
 }
 
-// Messages returns the conversation with a peer.
-func (s *Service) Messages(peerID string, limit int) []app.MessageView {
+// Records returns the shared log.
+//
+// The whole log is returned; the frontend filters it.
+func (s *Service) Records(limit int) []app.MessageView {
 	a := s.app
 	if a == nil {
 		return nil
 	}
-	msgs, err := a.Messages(peerID, limit)
+	views, err := a.Records(limit)
 	if err != nil {
 		return nil
 	}
-	// The history may hold attachments the webview has not seen yet.
-	for _, m := range msgs {
-		for _, f := range m.Files {
+	// The attachments must be fetchable before the view is used.
+	for _, v := range views {
+		for _, f := range v.Files {
 			s.registerAttachment(f.ID, f.Path, f.MIME)
 		}
 	}
-	return msgs
+	return views
 }
 
-// Attachments returns the attachments of the conversation with a peer.
-func (s *Service) Attachments(peerID string) []app.Attachment {
-	a := s.app
-	if a == nil {
-		return nil
-	}
-	return a.Attachments(peerID)
-}
-
-// SendText sends a text message to a peer.
-func (s *Service) SendText(peerID, text string) error {
+// SendText writes a text message to the log.
+func (s *Service) SendText(text string) error {
 	a := s.app
 	if a == nil {
 		return fmt.Errorf("应用尚未就绪")
 	}
-	return a.SendText(peerID, text)
+	return a.SendText(text, nil)
 }
 
-// SendImage sends an image file to a peer as an inline image.
-func (s *Service) SendImage(peerID, path string) error {
+// SendImage sends an image file to the log.
+func (s *Service) SendImage(path string) error {
 	a := s.app
 	if a == nil {
 		return fmt.Errorf("应用尚未就绪")
 	}
-	return a.SendImage(peerID, path)
+	return a.SendImage(path)
 }
 
-// SendFile sends a file to a peer as its own message.
-func (s *Service) SendFile(peerID, path string) error {
+// SendFile sends a file to the log.
+func (s *Service) SendFile(path string) error {
 	a := s.app
 	if a == nil {
 		return fmt.Errorf("应用尚未就绪")
 	}
-	return a.SendFile(peerID, path)
+	return a.SendFile(path)
 }
 
 // SendImageDataUrl sends an image the frontend read from a paste or drop.
-func (s *Service) SendImageDataUrl(peerID, dataURL string) error {
+func (s *Service) SendImageDataUrl(dataURL string) error {
 	a := s.app
 	if a == nil {
 		return fmt.Errorf("应用尚未就绪")
@@ -174,11 +177,11 @@ func (s *Service) SendImageDataUrl(peerID, dataURL string) error {
 	if err != nil {
 		return err
 	}
-	return a.SendImage(peerID, path)
+	return a.SendImage(path)
 }
 
 // SendFileDataUrl sends a file the frontend read from a drop or a picker.
-func (s *Service) SendFileDataUrl(peerID, name, dataURL string) error {
+func (s *Service) SendFileDataUrl(name, dataURL string) error {
 	a := s.app
 	if a == nil {
 		return fmt.Errorf("应用尚未就绪")
@@ -187,7 +190,42 @@ func (s *Service) SendFileDataUrl(peerID, name, dataURL string) error {
 	if err != nil {
 		return err
 	}
-	return a.SendFile(peerID, path)
+	return a.SendFile(path)
+}
+
+// DeleteRecord removes a record from the log.
+func (s *Service) DeleteRecord(id string) error {
+	a := s.app
+	if a == nil {
+		return fmt.Errorf("应用尚未就绪")
+	}
+	rid, ok := parseRecordID(id)
+	if !ok {
+		return fmt.Errorf("记录编号不对")
+	}
+	return a.DeleteRecord(rid)
+}
+
+// Capacity reports what the log costs on disk.
+func (s *Service) Capacity() *app.Capacity {
+	a := s.app
+	if a == nil {
+		return &app.Capacity{}
+	}
+	c, err := a.Capacity()
+	if err != nil {
+		return &app.Capacity{}
+	}
+	return c
+}
+
+// CollectOrphans frees the attachments that no record refers to.
+func (s *Service) CollectOrphans() (int, int64, error) {
+	a := s.app
+	if a == nil {
+		return 0, 0, fmt.Errorf("应用尚未就绪")
+	}
+	return a.CollectOrphans()
 }
 
 // CopyText puts text on the system clipboard.
@@ -255,9 +293,6 @@ func (s *Service) SetInvite(code string) error {
 
 // SetTheme records the theme the user picked and returns the colour the
 // native window should be painted with.
-//
-// The webview paints over the window, but the window shows before the first
-// frame and while the theme changes.
 func (s *Service) SetTheme(theme string) (string, error) {
 	s.mu.Lock()
 	s.theme = theme
@@ -297,4 +332,18 @@ func (s *Service) PumpEvents(ctx context.Context) {
 			s.emit("lanmsg:event", ev)
 		}
 	}
+}
+
+// parseRecordID reads a record id written as "origin:seq".
+func parseRecordID(s string) (record.ID, bool) {
+	for i := len(s) - 1; i >= 0; i-- {
+		if s[i] == ':' {
+			var seq uint64
+			if _, err := fmt.Sscanf(s[i+1:], "%d", &seq); err != nil {
+				return record.ID{}, false
+			}
+			return record.ID{Origin: s[:i], Seq: seq}, true
+		}
+	}
+	return record.ID{}, false
 }

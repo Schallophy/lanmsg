@@ -1,8 +1,16 @@
 // Package app holds the lanmsg business logic.
 //
-// It owns the node identity, the shared secret, the peer list, the
-// conversations, and the wiring between discovery, transport, the store and
-// the clipboard. The GUI layer talks to this package and nothing else.
+// The node keeps one shared log. Every record it writes goes into the log
+// and reaches every other node; every record it receives is stored and
+// replicated further.
+//
+// The layers below are:
+//
+//	discovery  finds other nodes over mDNS
+//	transport  encrypted, framed connections to them
+//	sync       the exchange that fills in the gaps in the log
+//	log        writing records, applying tombstones
+//	store      the database and the attachment bytes
 package app
 
 import (
@@ -20,7 +28,8 @@ import (
 
 	"lanmsg/internal/clip"
 	"lanmsg/internal/discovery"
-	"lanmsg/internal/protocol"
+	"lanmsg/internal/identity"
+	"lanmsg/internal/log"
 	"lanmsg/internal/secret"
 	"lanmsg/internal/store"
 	"lanmsg/internal/transport"
@@ -35,19 +44,15 @@ const (
 	SettingAutoCopy     = "clipboard.autoCopy"
 	SettingNodeName     = "node.name"
 	SettingNodeID       = "node.id"
+	SettingIdentityKey  = "identity.key"
 )
 
 // Errors returned by this package.
 var (
 	ErrNoSecret      = errors.New("app: 尚未设置共享密钥")
-	ErrPeerDenied    = errors.New("app: 对方拒绝了连接")
-	ErrKeyMismatch   = errors.New("app: 密钥不匹配")
 	ErrNotConnected  = errors.New("app: 未连接到该节点")
-	ErrMessageTooBig = errors.New("app: 消息超出大小限制")
+	ErrMessageTooBig = errors.New("app: 消息过大")
 )
-
-// MaxFileSize is the largest file that may be transferred.
-const MaxFileSize = 200 << 20 // 200 MiB
 
 // PeerStatus describes a peer's connection state.
 type PeerStatus string
@@ -73,16 +78,33 @@ type PeerView struct {
 	LastSeen    int64      `json:"lastSeen"`
 }
 
-// MessageView is the GUI-facing view of a message.
+// ApprovalDecision says how an inbound connection should be handled.
+type ApprovalDecision int
+
+// Approval decisions.
+const (
+	// ApprovalAsk waits for the user to answer in the GUI.
+	ApprovalAsk ApprovalDecision = iota
+	// ApprovalAllow accepts the connection straight away.
+	ApprovalAllow
+	// ApprovalDeny rejects the connection.
+	ApprovalDeny
+)
+
+// MessageView is the GUI-facing view of a record in the log.
 type MessageView struct {
 	ID        string     `json:"id"`
-	PeerID    string     `json:"peerId"`
-	Direction string     `json:"direction"`
+	Origin    string     `json:"origin"`
+	Author    string     `json:"author"`
+	AuthorKey string     `json:"authorKey"`
 	Kind      string     `json:"kind"`
 	Body      string     `json:"body"`
-	SentAt    int64      `json:"sentAt"`
-	CreatedAt int64      `json:"createdAt"`
+	ReplyTo   string     `json:"replyTo,omitempty"`
+	At        int64      `json:"at"`
+	Deleted   bool       `json:"deleted"`
 	Files     []FileView `json:"files"`
+	// Synced counts how many nodes hold this record.
+	Synced int `json:"synced"`
 }
 
 // FileView is the GUI-facing view of an attachment.
@@ -93,56 +115,6 @@ type FileView struct {
 	Size     int64  `json:"size"`
 	Path     string `json:"path"`
 	ImageURL string `json:"imageUrl,omitempty"`
-}
-
-// Options configures a new App.
-type Options struct {
-	Store *store.Store
-	// DataDir is where attachments are stored; defaults to the store's root.
-	DataDir string
-	// Port is the TCP port to listen on. Zero picks DefaultPort or a free one.
-	Port int
-}
-
-// App is the lanmsg service.
-type App struct {
-	store  *store.Store
-	sec    *secret.Secret
-	nodeID string
-	name   string
-	port   int
-
-	mu       sync.RWMutex
-	peers    map[string]*peerState
-	sessions map[string]*transport.Session
-	// dialing holds the peers with a connection attempt in flight, so that
-	// the retry loop does not open a second connection while the first is
-	// still waiting for the peer's user to approve.
-	dialing map[string]bool
-
-	// fileMu guards fileWriters.
-	fileMu sync.Mutex
-	// fileWriters holds the inbound file transfers in flight, keyed by
-	// peer id and attachment id.
-	fileWriters map[string]*fileWriter
-
-	disc   *discovery.Discoverer
-	ctx    context.Context
-	cancel context.CancelFunc
-
-	// pendingApprovals holds inbound connections waiting for the user.
-	pendingMu    sync.Mutex
-	pending      map[string]chan bool
-	approvalSink func(PeerView) ApprovalDecision
-
-	events chan Event
-}
-
-// peerState tracks one peer's connection state.
-type peerState struct {
-	view    PeerView
-	peer    discovery.Peer
-	address string
 }
 
 // Event is something the GUI may want to react to.
@@ -160,7 +132,66 @@ const (
 	EventNotice    = "notice"
 	EventApproval  = "approval"
 	EventConnected = "connected"
+	EventPair      = "pair"
 )
+
+// Options configures a new App.
+type Options struct {
+	Store *store.Store
+	// Port is the TCP port to listen on. Zero picks DefaultPort or a free one.
+	Port int
+}
+
+// App is the lanmsg service.
+type App struct {
+	store *store.Store
+	log   *log.Service
+	id    *identity.Identity
+
+	mu       sync.RWMutex
+	peers    map[string]*peerState
+	sessions map[string]*transport.Session
+	// dialing holds the peers with a connection attempt in flight.
+	dialing map[string]bool
+	// secret is the shared secret. It may be nil before pairing.
+	secret *secret.Secret
+	// port is the TCP port in use.
+	port int
+	// name is this node's display name.
+	name string
+
+	// pendingMu guards pending.
+	pendingMu sync.Mutex
+	pending   map[string]chan bool
+
+	// approvalSink is called when an unknown node wants to connect.
+	approvalSink func(PeerView) ApprovalDecision
+	// pairSink is called when a node asks to pair.
+	pairSink func(PairRequest) bool
+
+	disc *discovery.Discoverer
+	ctx  context.Context
+	// cancel stops the node.
+	cancel context.CancelFunc
+
+	events chan Event
+}
+
+// peerState tracks one peer's connection state.
+type peerState struct {
+	view    PeerView
+	address string
+}
+
+// PairRequest is a request to pair with this node.
+type PairRequest struct {
+	// NodeID is the node that wants to pair.
+	NodeID string
+	// Name is its display name.
+	Name string
+	// Fingerprint is its public key fingerprint.
+	Fingerprint string
+}
 
 // New creates an App.
 func New(opts Options) (*App, error) {
@@ -170,51 +201,15 @@ func New(opts Options) (*App, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	a := &App{
 		store:    opts.Store,
-		nodeID:   newNodeID(),
-		name:     defaultNodeName(),
 		peers:    map[string]*peerState{},
 		sessions: map[string]*transport.Session{},
 		dialing:  map[string]bool{},
 		pending:  map[string]chan bool{},
-
-		fileWriters: map[string]*fileWriter{},
-		ctx:         ctx,
-		cancel:      cancel,
-		events:      make(chan Event, 256),
-	}
-	// The clipboard is ready before the GUI can ask for it.
-	if err := clip.Init(); err != nil {
-		// A missing clipboard must not stop the node from working.
-		fmt.Fprintf(os.Stderr, "lanmsg: clipboard unavailable: %v\n", err)
+		ctx:      ctx,
+		cancel:   cancel,
+		events:   make(chan Event, 256),
 	}
 	return a, nil
-}
-
-// newNodeID creates a random node identifier.
-func newNodeID() string {
-	b := make([]byte, 8)
-	rand.Read(b)
-	return hex.EncodeToString(b)
-}
-
-// defaultNodeName guesses a friendly name for this machine.
-//
-// On macOS the computer name is the one the user set in
-// System Settings, and it may contain non-ASCII characters. The hostname is
-// a different, ASCII-only name: macOS rewrites "Schallophy的MacBook" into
-// "SchallophydeMacBook" there, so the hostname is not what to show.
-func defaultNodeName() string {
-	if name := computerName(); name != "" {
-		return name
-	}
-	host, err := os.Hostname()
-	if err != nil {
-		return "lanmsg"
-	}
-	if host == "" {
-		return "lanmsg"
-	}
-	return host
 }
 
 // Events returns the channel on which state changes are published.
@@ -224,7 +219,7 @@ func (a *App) Events() <-chan Event { return a.events }
 func (a *App) Identity() (id, name string) {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
-	return a.nodeID, a.name
+	return a.id.NodeID, a.name
 }
 
 // SetName changes this node's display name.
@@ -239,49 +234,31 @@ func (a *App) SetName(name string) {
 	a.store.SetSetting(a.ctx, SettingNodeName, name)
 }
 
-// ApprovalDecision says how an inbound connection should be handled.
-type ApprovalDecision int
-
-// Approval decisions.
-const (
-	// ApprovalAsk waits for the user to answer in the GUI.
-	ApprovalAsk ApprovalDecision = iota
-	// ApprovalAllow accepts the connection straight away.
-	ApprovalAllow
-	// ApprovalDeny rejects the connection.
-	ApprovalDeny
-)
-
 // SetApprovalHandler installs the callback used to decide about inbound
 // connections.
-//
-// The callback may return ApprovalAsk, in which case the connection waits
-// for the user until ResolveApproval is called.
 func (a *App) SetApprovalHandler(fn func(PeerView) ApprovalDecision) {
 	a.pendingMu.Lock()
 	a.approvalSink = fn
 	a.pendingMu.Unlock()
 }
 
+// SetPairHandler installs the callback used to decide about pairing requests.
+func (a *App) SetPairHandler(fn func(PairRequest) bool) {
+	a.pendingMu.Lock()
+	a.pairSink = fn
+	a.pendingMu.Unlock()
+}
+
 // ResolveApproval answers a pending connection request.
-//
-// The channel is buffered, so an answer that arrives before the handler
-// starts waiting is not lost.
 func (a *App) ResolveApproval(peerID string, allow bool) {
 	a.pendingMu.Lock()
 	ch, ok := a.pending[peerID]
 	if ok {
-		// Remove the entry now: nothing will read it again, and the map
-		// must not grow with every peer that ever connected.
 		delete(a.pending, peerID)
 	}
 	a.pendingMu.Unlock()
 	if !ok {
 		return
-	}
-	if allow {
-		// Remember the peer so that it is not asked about again.
-		a.store.SetPeerApproved(a.ctx, peerID, true)
 	}
 	select {
 	case ch <- allow:
@@ -289,20 +266,20 @@ func (a *App) ResolveApproval(peerID string, allow bool) {
 	}
 }
 
-// Start brings the node online: it loads the secret, opens the listener,
-// starts advertising over mDNS and starts browsing for peers.
-//
-// The context is fixed at construction and never replaced: a.ctx is read
-// without a lock from many places, so reassigning it would be a data race.
-// The passed context is not used for the node's lifetime; use Close to stop
-// it.
+// Start brings the node online.
 func (a *App) Start(ctx context.Context) error {
-	_ = ctx
+	a.ctx, a.cancel = context.WithCancel(ctx)
 	if err := a.loadIdentity(); err != nil {
 		return err
 	}
 	if err := a.loadSecret(); err != nil {
 		return err
+	}
+	if err := a.rebuildLog(); err != nil {
+		return err
+	}
+	if err := clip.Init(); err != nil {
+		fmt.Fprintf(os.Stderr, "lanmsg: clipboard unavailable: %v\n", err)
 	}
 	if err := a.listen(); err != nil {
 		return err
@@ -314,20 +291,83 @@ func (a *App) Start(ctx context.Context) error {
 	return nil
 }
 
+// rebuildLog creates the log service from the stored identity and secret.
+func (a *App) rebuildLog() error {
+	id, err := a.loadOrCreateIdentity()
+	if err != nil {
+		return err
+	}
+	a.id = id
+
+	var secretBytes []byte
+	a.mu.RLock()
+	if a.secret != nil {
+		secretBytes = a.secret.Bytes()
+	}
+	a.mu.RUnlock()
+
+	svc, err := log.New(log.Options{
+		Store:    a.store,
+		Identity: id,
+		Secret:   secretBytes,
+	})
+	if err != nil {
+		return err
+	}
+	a.log = svc
+	return nil
+}
+
+// loadOrCreateIdentity reads this node's identity, creating it the first
+// time.
+func (a *App) loadOrCreateIdentity() (*identity.Identity, error) {
+	encoded, err := a.store.GetSetting(a.ctx, SettingIdentityKey)
+	if err != nil {
+		return nil, err
+	}
+	if encoded != "" {
+		raw, err := hex.DecodeString(encoded)
+		if err == nil && len(raw) > 0 {
+			id, err := identity.NewFromKey(a.nodeIDFromStore(), raw)
+			if err == nil {
+				return id, nil
+			}
+		}
+	}
+	id, err := identity.New()
+	if err != nil {
+		return nil, err
+	}
+	if err := a.store.SetSetting(a.ctx, SettingNodeID, id.NodeID); err != nil {
+		return nil, err
+	}
+	if err := a.store.SetSetting(a.ctx, SettingIdentityKey, hex.EncodeToString(id.Private())); err != nil {
+		return nil, err
+	}
+	return id, nil
+}
+
+// nodeIDFromStore returns the stored node id.
+func (a *App) nodeIDFromStore() string {
+	id, err := a.store.GetSetting(a.ctx, SettingNodeID)
+	if err != nil || id == "" {
+		return newNodeID()
+	}
+	return id
+}
+
 // loadIdentity restores the node id and name from the store.
 func (a *App) loadIdentity() error {
 	ctx := a.ctx
-	if id, err := a.store.GetSetting(ctx, SettingNodeID); err == nil && id != "" {
-		a.mu.Lock()
-		a.nodeID = id
-		a.mu.Unlock()
-	}
 	if name, err := a.store.GetSetting(ctx, SettingNodeName); err == nil && name != "" {
 		a.mu.Lock()
 		a.name = name
 		a.mu.Unlock()
 	}
-	return a.store.SetSetting(ctx, SettingNodeID, a.nodeID)
+	if a.name == "" {
+		a.name = defaultNodeName()
+	}
+	return nil
 }
 
 // loadSecret restores the shared secret from the store.
@@ -344,7 +384,7 @@ func (a *App) loadSecret() error {
 		return fmt.Errorf("app: 读取密钥失败: %w", err)
 	}
 	a.mu.Lock()
-	a.sec = sec
+	a.secret = sec
 	a.mu.Unlock()
 	return nil
 }
@@ -353,28 +393,36 @@ func (a *App) loadSecret() error {
 func (a *App) HasSecret() bool {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
-	return a.sec != nil
+	return a.secret != nil
 }
 
 // Fingerprint returns the fingerprint of the shared secret, or "" if unset.
 func (a *App) Fingerprint() string {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
-	if a.sec == nil {
+	if a.secret == nil {
 		return ""
 	}
-	return a.sec.Fingerprint()
+	return a.secret.Fingerprint()
+}
+
+// PublicFingerprint returns this node's own key fingerprint.
+func (a *App) PublicFingerprint() string {
+	if a.id == nil {
+		return ""
+	}
+	return identity.Fingerprint(a.id.Public)
 }
 
 // InviteCode returns the invite code that another node needs in order to
-// share this node's secret. It returns "" when no secret is set.
+// share this node's secret.
 func (a *App) InviteCode() string {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
-	if a.sec == nil {
+	if a.secret == nil {
 		return ""
 	}
-	return a.sec.InviteCode()
+	return a.secret.InviteCode()
 }
 
 // SetInviteCode configures the shared secret from an invite code.
@@ -384,12 +432,12 @@ func (a *App) SetInviteCode(code string) error {
 		return fmt.Errorf("app: 密钥格式错误: %w", err)
 	}
 	a.mu.Lock()
-	a.sec = sec
+	a.secret = sec
 	a.mu.Unlock()
 	if err := a.store.SetSetting(a.ctx, SettingSecretInvite, sec.InviteCode()); err != nil {
 		return err
 	}
-	return nil
+	return a.rebuildLog()
 }
 
 // GenerateInviteCode creates a new random secret, stores it and returns its
@@ -400,9 +448,12 @@ func (a *App) GenerateInviteCode() (string, error) {
 		return "", err
 	}
 	a.mu.Lock()
-	a.sec = sec
+	a.secret = sec
 	a.mu.Unlock()
 	if err := a.store.SetSetting(a.ctx, SettingSecretInvite, sec.InviteCode()); err != nil {
+		return "", err
+	}
+	if err := a.rebuildLog(); err != nil {
 		return "", err
 	}
 	return sec.InviteCode(), nil
@@ -410,10 +461,8 @@ func (a *App) GenerateInviteCode() (string, error) {
 
 // listen opens the TCP listener.
 func (a *App) listen() error {
-	port := DefaultPort
-	ln, err := net.Listen("tcp", fmt.Sprintf(":%d", port))
+	ln, err := net.Listen("tcp", fmt.Sprintf(":%d", DefaultPort))
 	if err != nil {
-		// The preferred port may be taken; fall back to any free port.
 		ln, err = net.Listen("tcp", ":0")
 		if err != nil {
 			return fmt.Errorf("app: listen: %w", err)
@@ -423,6 +472,7 @@ func (a *App) listen() error {
 	a.mu.Lock()
 	a.port = addr.Port
 	a.mu.Unlock()
+
 	go func() {
 		for {
 			conn, err := ln.Accept()
@@ -445,14 +495,14 @@ func (a *App) Port() int {
 // startDiscovery advertises this node and starts browsing.
 func (a *App) startDiscovery() error {
 	a.mu.RLock()
-	id, name, port := a.nodeID, a.name, a.port
+	id, name, port := a.nodeID(), a.name, a.port
 	fp := ""
-	if a.sec != nil {
-		fp = a.sec.Fingerprint()
+	if a.secret != nil {
+		fp = a.secret.Fingerprint()
 	}
 	a.mu.RUnlock()
 
-	disc, err := discovery.New(id, name, runtime.GOOS, fp, port, int(protocol.Version))
+	disc, err := discovery.New(id, name, runtime.GOOS, fp, port, int(1))
 	if err != nil {
 		return fmt.Errorf("app: discovery: %w", err)
 	}
@@ -463,9 +513,17 @@ func (a *App) startDiscovery() error {
 	return nil
 }
 
+// nodeID returns this node's id.
+func (a *App) nodeID() string {
+	if a.id == nil {
+		return ""
+	}
+	return a.id.NodeID
+}
+
 // onPeerDiscovered records a discovered peer and tries to connect.
 func (a *App) onPeerDiscovered(p discovery.Peer) {
-	if p.ID == a.nodeID {
+	if p.ID == a.nodeID() {
 		return
 	}
 	a.mu.Lock()
@@ -474,7 +532,6 @@ func (a *App) onPeerDiscovered(p discovery.Peer) {
 		state = &peerState{}
 		a.peers[p.ID] = state
 	}
-	state.peer = p
 	state.address = p.Address()
 	state.view = PeerView{
 		ID:          p.ID,
@@ -485,22 +542,18 @@ func (a *App) onPeerDiscovered(p discovery.Peer) {
 		Address:     p.Address(),
 		LastSeen:    time.Now().UnixMilli(),
 	}
-	if s, ok := a.sessions[p.ID]; ok {
+	if _, connected := a.sessions[p.ID]; connected {
 		state.view.Status = StatusConnected
-		_ = s
 	}
-	view := state.view
 	a.mu.Unlock()
 
-	a.store.UpsertPeer(a.ctx, store.Peer{
+	a.store.UpsertNode(a.ctx, store.Node{
 		ID:          p.ID,
 		Name:        p.Name,
-		Platform:    p.Platform,
 		Fingerprint: p.Fingerprint,
 		LastSeen:    time.Now().UnixMilli(),
 	})
 	a.emit(Event{Type: EventPeer, PeerID: p.ID})
-	_ = view
 }
 
 // emit publishes an event, dropping it if nobody is listening.
@@ -544,10 +597,29 @@ func (a *App) SetAutoCopyEnabled(on bool) error {
 	return a.store.SetSetting(a.ctx, SettingAutoCopy, v)
 }
 
-// DataDir returns the directory where attachments are stored.
-func (a *App) DataDir() string {
-	if a.store == nil {
-		return ""
+// DataDir returns the directory where the log lives.
+func (a *App) DataDir() string { return a.store.Root() }
+
+// newNodeID creates a random node identifier.
+func newNodeID() string {
+	b := make([]byte, 8)
+	rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+// defaultNodeName guesses a friendly name for this machine.
+//
+// On macOS the computer name is the one the user set in System Settings,
+// and it may contain non-ASCII characters. The hostname is a different,
+// ASCII-only name: macOS rewrites "Schallophy的MacBook" into
+// "SchallophydeMacBook" there, so the hostname is not what to show.
+func defaultNodeName() string {
+	if name := computerName(); name != "" {
+		return name
 	}
-	return a.store.Root()
+	host, err := os.Hostname()
+	if err != nil || host == "" {
+		return "lanmsg"
+	}
+	return host
 }

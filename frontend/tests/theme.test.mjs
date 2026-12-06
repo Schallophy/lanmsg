@@ -176,7 +176,6 @@ function buildScope(doc) {
   assert.doesNotMatch(html, /btn-clip-text/);
   assert.doesNotMatch(html, /btn-clip-image/);
   assert.doesNotMatch(html, /btn-file/);
-  assert.doesNotMatch(html, /file-picker/);
 }
 
 console.log("theme tests passed");

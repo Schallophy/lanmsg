@@ -1,10 +1,10 @@
 // lanmsg frontend.
 //
-// The UI is intentionally plain: a peer list on the left, a conversation on
-// the right, and a composer that takes text, pasted images and dropped files.
+// The UI shows one shared log: every record from every node, in one
+// timeline. The left column filters it; the right column is the log.
 //
 // Transient feedback goes to a toast rather than into the layout, so nothing
-// shifts when a message arrives.
+// shifts when a record arrives.
 
 import { Call, Events } from "/wails/runtime.js";
 
@@ -12,22 +12,27 @@ import { Call, Events } from "/wails/runtime.js";
 // A main package reports its path as "main".
 const SVC = "main.Service";
 
+// THEME_KEY holds the theme the user picked: "system", "light" or "dark".
+const THEME_KEY = "lanmsg.theme";
+
 const state = {
   peers: [],
-  activePeerId: null,
-  messages: [],
+  records: [],
+  activePeerId: null, // null means every node
+  activeKind: null, // null means every kind
   pendingApproval: null,
   status: null,
+  capacity: null,
 };
 
 const el = {
   peerList: document.getElementById("peer-list"),
+  kindList: document.getElementById("kind-list"),
   messages: document.getElementById("messages"),
   emptyState: document.getElementById("empty-state"),
   input: document.getElementById("input"),
   sendBtn: document.getElementById("send-btn"),
   chatPeerName: document.getElementById("chat-peer-name"),
-  chatPeerMeta: document.getElementById("chat-peer-meta"),
   nodeName: document.getElementById("node-name"),
   nodeMeta: document.getElementById("node-meta"),
   statusDot: document.getElementById("status-dot"),
@@ -35,6 +40,7 @@ const el = {
   toastHost: document.getElementById("toast-host"),
   autocopy: document.getElementById("autocopy-toggle"),
   attachPreview: document.getElementById("attach-preview"),
+  capacity: document.getElementById("capacity"),
   settingsDialog: document.getElementById("settings-dialog"),
   approvalDialog: document.getElementById("approval-dialog"),
   approvalText: document.getElementById("approval-text"),
@@ -42,6 +48,7 @@ const el = {
   inviteOut: document.getElementById("invite-out"),
   inviteIn: document.getElementById("invite-in"),
   fingerprintText: document.getElementById("fingerprint-text"),
+  filePicker: document.getElementById("file-picker"),
 };
 
 // ---------- backend calls ----------
@@ -49,30 +56,27 @@ const el = {
 const api = {
   status: () => Call.ByName(`${SVC}.Status`),
   peers: () => Call.ByName(`${SVC}.Peers`),
-  messages: (peerId, limit) => Call.ByName(`${SVC}.Messages`, peerId, limit),
-  sendText: (peerId, text) => Call.ByName(`${SVC}.SendText`, peerId, text),
-  sendImage: (peerId, path) => Call.ByName(`${SVC}.SendImage`, peerId, path),
-  sendFile: (peerId, path) => Call.ByName(`${SVC}.SendFile`, peerId, path),
-  sendImageDataUrl: (peerId, dataUrl) =>
-    Call.ByName(`${SVC}.SendImageDataUrl`, peerId, dataUrl),
-  sendFileDataUrl: (peerId, name, dataUrl) =>
-    Call.ByName(`${SVC}.SendFileDataUrl`, peerId, name, dataUrl),
+  records: (limit) => Call.ByName(`${SVC}.Records`, limit),
+  sendText: (text) => Call.ByName(`${SVC}.SendText`, text),
+  sendImage: (path) => Call.ByName(`${SVC}.SendImage`, path),
+  sendFile: (path) => Call.ByName(`${SVC}.SendFile`, path),
+  sendImageDataUrl: (dataUrl) => Call.ByName(`${SVC}.SendImageDataUrl`, dataUrl),
+  sendFileDataUrl: (name, dataUrl) =>
+    Call.ByName(`${SVC}.SendFileDataUrl`, name, dataUrl),
+  deleteRecord: (id) => Call.ByName(`${SVC}.DeleteRecord`, id),
   copyText: (text) => Call.ByName(`${SVC}.CopyText`, text),
   copyFile: (path) => Call.ByName(`${SVC}.CopyFile`, path),
   revealFile: (path) => Call.ByName(`${SVC}.RevealFile`, path),
   setAutoCopy: (on) => Call.ByName(`${SVC}.SetAutoCopy`, on),
-  setTheme: (theme) => Call.ByName(`${SVC}.SetTheme`, theme),
   setName: (name) => Call.ByName(`${SVC}.SetName`, name),
   generateInvite: () => Call.ByName(`${SVC}.GenerateInvite`),
   setInvite: (code) => Call.ByName(`${SVC}.SetInvite`, code),
+  setTheme: (theme) => Call.ByName(`${SVC}.SetTheme`, theme),
   approvePeer: (peerId, allow) =>
     Call.ByName(`${SVC}.ApprovePeer`, peerId, allow),
 };
 
 // ---------- theme ----------
-
-// THEME_KEY holds the theme the user picked: "system", "light" or "dark".
-const THEME_KEY = "lanmsg.theme";
 
 // applyTheme sets the theme on the document.
 //
@@ -160,183 +164,180 @@ function errorText(err) {
 
 // ---------- rendering ----------
 
+function nodeName(origin) {
+  if (origin === state.status?.nodeId) return "本机";
+  const peer = state.peers.find((p) => p.id === origin);
+  return peer ? peer.name || origin : origin;
+}
+
 function renderPeers() {
   el.peerList.innerHTML = "";
-  if (!state.peers.length) {
-    const empty = document.createElement("div");
-    empty.className = "peer-sub";
-    empty.style.padding = "8px";
-    empty.textContent = "正在寻找节点…";
-    el.peerList.appendChild(empty);
-    return;
-  }
+
+  // Every node.
+  const all = document.createElement("div");
+  all.className = "filter-item" + (state.activePeerId === null ? " active" : "");
+  const allDot = document.createElement("span");
+  allDot.className = "filter-dot";
+  const allName = document.createElement("span");
+  allName.textContent = "全部节点";
+  all.appendChild(allDot);
+  all.appendChild(allName);
+  all.onclick = () => {
+    state.activePeerId = null;
+    renderPeers();
+    renderMessages();
+  };
+  el.peerList.appendChild(all);
 
   for (const peer of state.peers) {
     const row = document.createElement("div");
-    row.className = "peer" + (peer.id === state.activePeerId ? " active" : "");
-    row.onclick = () => selectPeer(peer.id);
-
+    row.className = "filter-item" + (state.activePeerId === peer.id ? " active" : "");
     const dot = document.createElement("span");
     dot.className = "peer-dot " + peer.status;
-
-    const body = document.createElement("div");
-    body.className = "peer-body";
-
-    const name = document.createElement("div");
-    name.className = "peer-name";
+    const name = document.createElement("span");
+    name.className = "filter-name";
     name.textContent = peer.name || peer.id;
-
-    const sub = document.createElement("div");
-    sub.className = "peer-sub";
-    sub.textContent = statusLabel(peer.status, peer.platform);
-
-    body.appendChild(name);
-    body.appendChild(sub);
     row.appendChild(dot);
-    row.appendChild(body);
+    row.appendChild(name);
+    row.onclick = () => {
+      state.activePeerId = peer.id;
+      renderPeers();
+      renderMessages();
+    };
     el.peerList.appendChild(row);
   }
 }
 
-function statusLabel(status, platform) {
-  const plat =
-    platform === "windows" ? "Windows" : platform === "darwin" ? "macOS" : "";
-  switch (status) {
-    case "connected":
-      return plat ? `已连接 · ${plat}` : "已连接";
-    case "pending":
-      return "等待确认";
-    case "denied":
-      return "已拒绝";
-    case "key-mismatch":
-      return "密钥不匹配";
-    default:
-      return plat ? `离线 · ${plat}` : "离线";
+function renderKinds() {
+  el.kindList.innerHTML = "";
+  const kinds = [
+    { key: null, label: "全部类型" },
+    { key: "text", label: "文字" },
+    { key: "image", label: "图片" },
+    { key: "file", label: "文件" },
+  ];
+  for (const k of kinds) {
+    const row = document.createElement("div");
+    row.className = "filter-item" + (state.activeKind === k.key ? " active" : "");
+    const name = document.createElement("span");
+    name.className = "filter-name";
+    name.textContent = k.label;
+    row.appendChild(name);
+    row.onclick = () => {
+      state.activeKind = k.key;
+      renderKinds();
+      renderMessages();
+    };
+    el.kindList.appendChild(row);
   }
+}
+
+function visibleRecords() {
+  return state.records.filter((r) => {
+    if (state.activePeerId && r.origin !== state.activePeerId) return false;
+    if (state.activeKind && r.kind !== state.activeKind) return false;
+    return true;
+  });
 }
 
 function renderMessages() {
   el.messages.innerHTML = "";
-  if (!state.activePeerId) {
-    el.emptyState.style.display = "";
-    el.emptyState.textContent = "选择左侧节点开始";
-    el.messages.appendChild(el.emptyState);
-    return;
-  }
-  if (!state.messages.length) {
-    el.emptyState.style.display = "";
-    el.emptyState.textContent = "还没有消息";
-    el.messages.appendChild(el.emptyState);
-    return;
-  }
-  el.emptyState.style.display = "none";
+  const records = visibleRecords();
 
-  for (const msg of state.messages) {
-    el.messages.appendChild(renderMessage(msg));
+  if (!records.length) {
+    const empty = document.createElement("div");
+    empty.className = "empty-state";
+    empty.textContent = state.records.length ? "没有符合条件的记录" : "还没有记录";
+    el.messages.appendChild(empty);
+    return;
+  }
+
+  for (const rec of records) {
+    el.messages.appendChild(renderRecord(rec));
   }
   el.messages.scrollTop = el.messages.scrollHeight;
 }
 
-function renderMessage(msg) {
+function renderRecord(rec) {
   const wrap = document.createElement("div");
-  wrap.className = "msg" + (msg.direction === "out" ? " out" : "");
+  wrap.className = "record";
 
-  if (msg.kind === "file") {
-    const file = (msg.files && msg.files[0]) || {};
-    wrap.classList.add("file");
+  const head = document.createElement("div");
+  head.className = "record-head";
+
+  const who = document.createElement("span");
+  who.className = "record-who";
+  who.textContent = nodeName(rec.origin);
+
+  const time = document.createElement("span");
+  time.className = "record-time";
+  time.textContent = formatTime(rec.at);
+
+  head.appendChild(who);
+  head.appendChild(time);
+
+  const body = document.createElement("div");
+  body.className = "record-body";
+
+  if (rec.kind === "file") {
+    const file = (rec.files && rec.files[0]) || {};
     const icon = document.createElement("span");
-    icon.className = "msg-file-icon";
+    icon.className = "file-icon";
     icon.textContent = "📎";
-    const body = document.createElement("div");
-    const name = document.createElement("div");
-    name.className = "msg-file-name";
-    name.textContent = file.name || msg.body;
-    const size = document.createElement("div");
-    size.className = "msg-file-size";
+    const name = document.createElement("span");
+    name.className = "file-name";
+    name.textContent = file.name || rec.body;
+    const size = document.createElement("span");
+    size.className = "file-size";
     size.textContent = formatSize(file.size);
+    body.appendChild(icon);
     body.appendChild(name);
     body.appendChild(size);
-    wrap.appendChild(icon);
-    wrap.appendChild(body);
-    wrap.onclick = () => revealFile(file.path);
-    return wrap;
-  }
-
-  // Text message: images are embedded via [[img:<id>]] tokens.
-  for (const part of splitImageTokens(msg.body)) {
-    if (part.token) {
-      const file = findFile(msg.files, part.token);
-      if (file && file.imageUrl) {
+    body.onclick = () => revealFile(file.path);
+  } else {
+    const text = document.createElement("span");
+    text.textContent = rec.body;
+    body.appendChild(text);
+    for (const file of rec.files || []) {
+      if (file.imageUrl) {
         const img = document.createElement("img");
         img.src = file.imageUrl;
-        img.onclick = () => {
-          window.open(file.imageUrl, "_blank");
-        };
-        wrap.appendChild(img);
-      } else {
-        // The token does not match an attachment in this message. It may
-        // be text the user typed, so show it as it was written.
-        const literal = document.createElement("span");
-        literal.textContent = `[[img:${part.token}]]`;
-        wrap.appendChild(literal);
+        img.onclick = () => window.open(file.imageUrl, "_blank");
+        body.appendChild(img);
       }
-    } else if (part.text) {
-      const span = document.createElement("span");
-      span.textContent = part.text;
-      wrap.appendChild(span);
     }
   }
 
   const toolbar = document.createElement("div");
-  toolbar.className = "msg-toolbar";
+  toolbar.className = "record-toolbar";
 
   const copyBtn = document.createElement("button");
   copyBtn.className = "msg-tool";
   copyBtn.textContent = "复制";
-  copyBtn.onclick = () => copyMessage(msg);
+  copyBtn.onclick = () => copyText(rec.body);
   toolbar.appendChild(copyBtn);
 
-  const time = document.createElement("span");
-  time.className = "msg-file-size";
-  time.style.alignSelf = "center";
-  time.style.marginLeft = "4px";
-  time.textContent = formatTime(msg.sentAt || msg.createdAt);
-  toolbar.appendChild(time);
+  if (rec.origin === state.status?.nodeId) {
+    const delBtn = document.createElement("button");
+    delBtn.className = "msg-tool";
+    delBtn.textContent = "删除";
+    delBtn.onclick = () => deleteRecord(rec.id);
+    toolbar.appendChild(delBtn);
+  }
 
+  wrap.appendChild(head);
+  wrap.appendChild(body);
   wrap.appendChild(toolbar);
   return wrap;
-}
-
-const TOKEN_RE = /\[\[img:([^\]]+)\]\]/g;
-
-function splitImageTokens(text) {
-  const parts = [];
-  let last = 0;
-  let match;
-  TOKEN_RE.lastIndex = 0;
-  while ((match = TOKEN_RE.exec(text)) !== null) {
-    if (match.index > last) {
-      parts.push({ text: text.slice(last, match.index) });
-    }
-    parts.push({ token: match[1] });
-    last = match.index + match[0].length;
-  }
-  if (last < text.length) {
-    parts.push({ text: text.slice(last) });
-  }
-  return parts;
-}
-
-function findFile(files, id) {
-  if (!files) return null;
-  return files.find((f) => f.id === id) || null;
 }
 
 function renderStatus() {
   const s = state.status;
   if (!s) return;
   el.nodeName.textContent = s.nodeName || "本机";
-  el.nodeMeta.textContent = s.fingerprint ? `fp ${s.fingerprint}` : "未设密钥";
+  el.nodeMeta.textContent = s.publicFingerprint
+    ? `指纹 ${s.publicFingerprint}`
+    : "";
   el.autocopy.checked = !!s.autoCopy;
 
   if (!s.hasSecret) {
@@ -348,49 +349,75 @@ function renderStatus() {
   }
 
   el.inviteOut.value = s.inviteCode || "";
-  el.fingerprintText.textContent = s.hasSecret
-    ? `当前指纹 ${s.fingerprint}`
+  el.fingerprintText.textContent = s.publicFingerprint
+    ? `本机指纹 ${s.publicFingerprint}`
     : "";
   if (!el.nameInput.value) el.nameInput.value = s.nodeName || "";
 }
 
-// ---------- actions ----------
+function renderCapacity() {
+  const c = state.capacity;
+  if (!c) return;
+  el.capacity.innerHTML = "";
 
-async function selectPeer(peerId) {
-  state.activePeerId = peerId;
-  renderPeers();
-  const peer = state.peers.find((p) => p.id === peerId);
-  el.chatPeerName.textContent = peer ? peer.name || peer.id : "未选择节点";
-  el.chatPeerMeta.textContent = peer
-    ? statusLabel(peer.status, peer.platform)
-    : "";
-  try {
-    state.messages = (await api.messages(peerId, 500)) || [];
-  } catch (err) {
-    state.messages = [];
+  const total = document.createElement("div");
+  total.className = "capacity-total";
+  total.textContent = formatSize(c.totalBytes);
+  el.capacity.appendChild(total);
+
+  const rows = [
+    ["记录", `${c.records} 条 · ${formatSize(c.recordBytes)}`],
+    ["附件", `${c.attachments} 个 · ${formatSize(c.attachmentBytes)}`],
+    ["墓碑", `${c.tombstones} 条 · ${formatSize(c.tombstoneBytes)}`],
+    ["可回收", `${c.orphans} 个 · ${formatSize(c.orphanBytes)}`],
+  ];
+  for (const [label, value] of rows) {
+    const row = document.createElement("div");
+    row.className = "capacity-row";
+    const l = document.createElement("span");
+    l.textContent = label;
+    const v = document.createElement("span");
+    v.textContent = value;
+    row.appendChild(l);
+    row.appendChild(v);
+    el.capacity.appendChild(row);
   }
-  renderMessages();
+
+  if (c.orphanBytes > 0) {
+    const btn = document.createElement("button");
+    btn.className = "tool-btn";
+    btn.textContent = "清理可回收附件";
+    btn.onclick = collectOrphans;
+    el.capacity.appendChild(btn);
+  }
 }
+
+// ---------- actions ----------
 
 async function sendCurrent() {
   const text = el.input.value.trim();
   if (!text) return;
-  if (!state.activePeerId) {
-    toast("先选择一个节点", "error");
-    return;
-  }
   try {
-    await api.sendText(state.activePeerId, text);
+    await api.sendText(text);
     el.input.value = "";
   } catch (err) {
     toast(errorText(err), "error");
   }
 }
 
-async function copyMessage(msg) {
+async function copyText(text) {
   try {
-    await api.copyText(msg.body);
+    await api.copyText(text);
     toast("已复制");
+  } catch (err) {
+    toast(errorText(err), "error");
+  }
+}
+
+async function deleteRecord(id) {
+  try {
+    await api.deleteRecord(id);
+    toast("已删除");
   } catch (err) {
     toast(errorText(err), "error");
   }
@@ -405,14 +432,11 @@ async function revealFile(path) {
   }
 }
 
-async function sendImageDataUrl(dataUrl) {
-  if (!state.activePeerId) {
-    toast("先选择一个节点", "error");
-    return;
-  }
+async function collectOrphans() {
   try {
-    await api.sendImageDataUrl(state.activePeerId, dataUrl);
-    toast("图片已发送");
+    await api.collectOrphans();
+    toast("已清理");
+    await refreshCapacity();
   } catch (err) {
     toast(errorText(err), "error");
   }
@@ -425,15 +449,11 @@ async function sendImageFile(file) {
   reader.readAsDataURL(file);
 }
 
-// sendFile sends a dropped file as its own message.
+// sendFile sends a dropped file as its own record.
 //
 // The webview cannot hand over a file path, so the file is read here and
 // handed to the backend as a data URL.
 async function sendFile(file) {
-  if (!state.activePeerId) {
-    toast("先选择一个节点", "error");
-    return;
-  }
   if (file.size > 200 * 1024 * 1024) {
     toast("文件超过 200 MB 上限", "error");
     return;
@@ -443,7 +463,7 @@ async function sendFile(file) {
   reader.onload = async () => {
     el.attachPreview.textContent = "";
     try {
-      await api.sendFileDataUrl(state.activePeerId, file.name, reader.result);
+      await api.sendFileDataUrl(file.name, reader.result);
       toast("文件已发送");
     } catch (err) {
       toast(errorText(err), "error");
@@ -456,14 +476,23 @@ async function sendFile(file) {
   reader.readAsDataURL(file);
 }
 
+async function sendImageDataUrl(dataUrl) {
+  try {
+    await api.sendImageDataUrl(dataUrl);
+    toast("图片已发送");
+  } catch (err) {
+    toast(errorText(err), "error");
+  }
+}
+
 // ---------- events ----------
 
 function applyEvent(ev) {
   if (!ev || !ev.type) return;
   switch (ev.type) {
     case "message":
-      if (ev.peerId === state.activePeerId && ev.message) {
-        state.messages.push(ev.message);
+      if (ev.message) {
+        state.records.push(ev.message);
         renderMessages();
       }
       break;
@@ -486,11 +515,15 @@ async function refreshPeers() {
     return;
   }
   renderPeers();
-  const peer = state.peers.find((p) => p.id === state.activePeerId);
-  if (peer) {
-    el.chatPeerName.textContent = peer.name || peer.id;
-    el.chatPeerMeta.textContent = statusLabel(peer.status, peer.platform);
+}
+
+async function refreshRecords() {
+  try {
+    state.records = (await api.records(1000)) || [];
+  } catch (err) {
+    return;
   }
+  renderMessages();
 }
 
 async function refreshStatus() {
@@ -500,6 +533,15 @@ async function refreshStatus() {
     return;
   }
   renderStatus();
+}
+
+async function refreshCapacity() {
+  try {
+    state.capacity = await api.capacity();
+  } catch (err) {
+    return;
+  }
+  renderCapacity();
 }
 
 // ---------- wiring ----------
@@ -514,7 +556,7 @@ el.input.addEventListener("keydown", (e) => {
 });
 
 // Paste sends whatever is on the clipboard: an image becomes an inline
-// image, a file becomes a file message, text stays in the input.
+// image, a file becomes a file record, text stays in the input.
 el.input.addEventListener("paste", async (e) => {
   const items = e.clipboardData && e.clipboardData.items;
   if (!items) return;
@@ -526,7 +568,7 @@ el.input.addEventListener("paste", async (e) => {
       await sendImageFile(file);
       return;
     }
-    // A pasted file that is not an image is sent as a file message.
+    // A pasted file that is not an image is sent as a file record.
     if (item.kind === "file") {
       e.preventDefault();
       await sendFile(file);
@@ -550,6 +592,12 @@ el.input.addEventListener("drop", async (e) => {
   }
   await sendFile(file);
 });
+
+el.filePicker.onchange = () => {
+  const file = el.filePicker.files && el.filePicker.files[0];
+  el.filePicker.value = "";
+  if (file) sendFile(file);
+};
 
 el.autocopy.onchange = async () => {
   try {
@@ -621,7 +669,7 @@ function resolveApproval(allow) {
   api.approvePeer(peerId, allow);
 }
 
-// The backend asks the frontend when an unknown peer wants to connect.
+// The backend asks the frontend when an unknown node wants to connect.
 Events.On("lanmsg:approval", (e) => {
   const data = e && e.data ? e.data : e;
   state.pendingApproval = data;
@@ -639,8 +687,12 @@ Events.On("lanmsg:event", (e) => {
 
 (async function init() {
   loadTheme();
+  renderPeers();
+  renderKinds();
   await refreshStatus();
+  await refreshRecords();
   await refreshPeers();
-  renderMessages();
+  await refreshCapacity();
   setInterval(refreshPeers, 3000);
+  setInterval(refreshCapacity, 10000);
 })();

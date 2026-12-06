@@ -1,4 +1,4 @@
-// Frontend logic tests.
+// Frontend tests.
 //
 // The frontend is plain ES modules with no build step, so the functions under
 // test are extracted from main.js and evaluated here.
@@ -9,10 +9,10 @@ import { dirname, join } from "node:path";
 import assert from "node:assert/strict";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const source = readFileSync(
-  join(here, "..", "..", "cmd", "lanmsg", "frontend", "dist", "main.js"),
-  "utf8"
-);
+const distDir = join(here, "..", "..", "cmd", "lanmsg", "frontend", "dist");
+const source = readFileSync(join(distDir, "main.js"), "utf8");
+const css = readFileSync(join(distDir, "style.css"), "utf8");
+const html = readFileSync(join(distDir, "index.html"), "utf8");
 
 // Pull the pure functions out of the module. They are declared as top-level
 // function expressions, so they can be evaluated in isolation.
@@ -30,94 +30,114 @@ function extractConst(name) {
   return m[0];
 }
 
-const parts = [
-  extractConst("TOKEN_RE"),
-  extract("splitImageTokens"),
-  extract("findFile"),
-  extract("formatSize"),
-  extract("statusLabel"),
-].join("\n");
-
-const scope = new Function(`${parts}
-  return { splitImageTokens, findFile, formatSize, statusLabel };`)();
-
-const { splitImageTokens, findFile, formatSize, statusLabel } = scope;
-
-// --- splitImageTokens ---
-
-{
-  const parts = splitImageTokens("before [[img:abc]] after");
-  assert.equal(parts.length, 3);
-  assert.equal(parts[0].text, "before ");
-  assert.equal(parts[1].token, "abc");
-  assert.equal(parts[2].text, " after");
-}
-
-{
-  // An image at the start.
-  const parts = splitImageTokens("[[img:x]]tail");
-  assert.equal(parts[0].token, "x");
-  assert.equal(parts[1].text, "tail");
-}
-
-{
-  // An image at the end.
-  const parts = splitImageTokens("head[[img:x]]");
-  assert.equal(parts[0].text, "head");
-  assert.equal(parts[1].token, "x");
-}
-
-{
-  // Two images.
-  const parts = splitImageTokens("a[[img:1]]b[[img:2]]c");
-  assert.equal(parts.filter((p) => p.token).length, 2);
-  assert.equal(parts.filter((p) => p.text).length, 3);
-}
-
-{
-  // No image at all.
-  const parts = splitImageTokens("plain text");
-  assert.equal(parts.length, 1);
-  assert.equal(parts[0].text, "plain text");
-}
-
-{
-  // Empty text.
-  assert.deepEqual(splitImageTokens(""), []);
-}
-
-{
-  // The regex must not carry state between calls.
-  const first = splitImageTokens("[[img:1]]");
-  const second = splitImageTokens("[[img:2]]");
-  assert.equal(first[0].token, "1");
-  assert.equal(second[0].token, "2");
-}
-
-// --- findFile ---
-
-{
-  const files = [{ id: "a", name: "a.png" }, { id: "b", name: "b.png" }];
-  assert.equal(findFile(files, "b").name, "b.png");
-  assert.equal(findFile(files, "missing"), null);
-  assert.equal(findFile(null, "a"), null);
-  assert.equal(findFile([], "a"), null);
-}
-
 // --- formatSize ---
 
-assert.equal(formatSize(0), "0 B");
-assert.equal(formatSize(512), "512 B");
-assert.equal(formatSize(2048), "2.0 KB");
-assert.equal(formatSize(1024 * 1024), "1.0 MB");
+{
+  const parts = extract("formatSize");
+  const scope = new Function(`${parts}\n return formatSize;`)();
+  assert.equal(scope(0), "0 B");
+  assert.equal(scope(512), "512 B");
+  assert.equal(scope(2048), "2.0 KB");
+  assert.equal(scope(1024 * 1024), "1.0 MB");
+  assert.equal(scope(1024 * 1024 * 1024), "1.0 GB");
+}
 
-// --- statusLabel ---
+// --- formatTime ---
 
-assert.match(statusLabel("connected", "windows"), /Windows/);
-assert.match(statusLabel("connected", "darwin"), /macOS/);
-assert.match(statusLabel("pending", "darwin"), /等待确认/);
-assert.match(statusLabel("denied", "darwin"), /已拒绝/);
-assert.match(statusLabel("key-mismatch", "darwin"), /密钥不匹配/);
-assert.match(statusLabel("offline", "windows"), /离线/);
+{
+  const parts = extract("formatTime");
+  const scope = new Function(`${parts}\n return formatTime;`)();
+  assert.equal(scope(0), "");
+  const out = scope(Date.now());
+  assert.match(out, /\d/);
+}
+
+// --- nodeName ---
+
+{
+  const parts = extract("nodeName");
+  const scope = new Function(
+    "state",
+    `${parts}
+     return nodeName;`
+  );
+  const fn = scope({ status: { nodeId: "me" }, peers: [{ id: "other", name: "Win-Dev" }] });
+  assert.equal(fn("me"), "本机");
+  assert.equal(fn("other"), "Win-Dev");
+  assert.equal(fn("unknown"), "unknown");
+}
+
+// --- visibleRecords ---
+
+{
+  const parts = extract("visibleRecords");
+  const scope = new Function(
+    "state",
+    `${parts}
+     return visibleRecords;`
+  );
+  const records = [
+    { origin: "a", kind: "text" },
+    { origin: "b", kind: "image" },
+    { origin: "a", kind: "file" },
+  ];
+
+  // No filter: everything.
+  let fn = scope({ activePeerId: null, activeKind: null, records });
+  assert.equal(fn().length, 3);
+
+  // By node.
+  fn = scope({ activePeerId: "a", activeKind: null, records });
+  assert.equal(fn().length, 2);
+
+  // By kind.
+  fn = scope({ activePeerId: null, activeKind: "image", records });
+  assert.equal(fn().length, 1);
+
+  // Both.
+  fn = scope({ activePeerId: "a", activeKind: "file", records });
+  assert.equal(fn().length, 1);
+
+  // A combination that matches nothing.
+  fn = scope({ activePeerId: "b", activeKind: "text", records });
+  assert.equal(fn().length, 0);
+}
+
+// --- the log has no private conversations ---
+
+{
+  // Writing must not take a peer: every node sees every record.
+  assert.doesNotMatch(source, /sendText:\s*\([^)]*peer/i);
+  assert.match(source, /sendText:\s*\(text\)/);
+}
+
+// --- the composer has no buttons for pasting ---
+
+{
+  assert.doesNotMatch(html, /btn-clip-text/);
+  assert.doesNotMatch(html, /btn-clip-image/);
+  assert.doesNotMatch(html, /btn-file/);
+}
+
+// --- the layout has the filters and the capacity view ---
+
+{
+  assert.match(html, /id="peer-list"/);
+  assert.match(html, /id="kind-list"/);
+  assert.match(html, /id="capacity"/);
+  assert.match(css, /\.capacity-total/);
+  assert.match(css, /\.filter-item/);
+}
+
+// --- the theme rules still hold ---
+
+{
+  assert.match(css, /:root\[data-theme="light"\]/);
+  assert.match(css, /:root\[data-theme="dark"\]/);
+  const mediaAt = css.indexOf("@media (prefers-color-scheme: dark)");
+  const lightAt = css.indexOf(':root[data-theme="light"]');
+  assert.ok(mediaAt > -1, "the media query is missing");
+  assert.ok(lightAt > mediaAt, "the light block must come after the media query");
+}
 
 console.log("frontend tests passed");

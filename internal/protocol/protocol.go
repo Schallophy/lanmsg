@@ -55,6 +55,17 @@ const (
 	TypeNotice    Type = 8  // out-of-band notice (peer denied, etc.)
 	TypePing      Type = 9  // keepalive
 	TypePong      Type = 10 // keepalive reply
+
+	// The shared log frames.
+	TypeSyncHello   Type = 11 // exchange vector clocks
+	TypeSyncRequest Type = 12 // ask for records in a range
+	TypeRecord      Type = 13 // one log record
+	TypeAttachMeta  Type = 14 // start of an attachment transfer
+	TypeAttachChunk Type = 15 // a chunk of an attachment
+	TypeAttachEnd   Type = 16 // end of an attachment transfer
+	TypePairRequest Type = 17 // ask a node to pair
+	TypePairAccept  Type = 18 // accept a pairing request
+	TypePairReject  Type = 19 // refuse a pairing request
 )
 
 func (t Type) String() string {

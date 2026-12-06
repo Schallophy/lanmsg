@@ -248,7 +248,6 @@ FROM records ORDER BY lamport ASC, origin ASC, seq ASC LIMIT ?`, limit)
 		r.Lamport = uint64(lamport)
 		r.Kind = record.Kind(kind)
 		r.At = at
-		r.Signature = r.Signature
 		if replyTo != "" {
 			if id, ok := parseIDString(replyTo); ok {
 				r.ReplyTo = &id
