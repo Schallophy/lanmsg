@@ -1,0 +1,56 @@
+# lanmsg — 局域网消息工具
+
+GO ?= go
+BIN_DIR := bin
+APP := lanmsg
+NODE := lanmsg-node
+
+.PHONY: all build build-mac build-win build-purego node test vet fmt clean run install-dev
+
+all: build
+
+## build: 构建当前平台的二进制
+build:
+	@mkdir -p $(BIN_DIR)
+	$(GO) build -trimpath -o $(BIN_DIR)/$(APP) ./cmd/$(APP)
+	@echo "built $(BIN_DIR)/$(APP)"
+
+## build-mac: 构建 macOS 二进制
+build-mac: build
+
+## build-win: 从 macOS 交叉编译 Windows 二进制
+build-win:
+	@mkdir -p $(BIN_DIR)
+	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 $(GO) build -trimpath -o $(BIN_DIR)/$(APP).exe ./cmd/$(APP)
+	@echo "built $(BIN_DIR)/$(APP).exe"
+
+## build-purego: 构建不使用 cgo 的 macOS 二进制
+build-purego:
+	@mkdir -p $(BIN_DIR)
+	CGO_ENABLED=0 $(GO) build -trimpath -tags purego -o $(BIN_DIR)/$(APP)-purego ./cmd/$(APP)
+	@echo "built $(BIN_DIR)/$(APP)-purego"
+
+## node: 构建无界面节点（用于测试）
+node:
+	@mkdir -p $(BIN_DIR)
+	$(GO) build -trimpath -o $(BIN_DIR)/$(NODE) ./cmd/$(NODE)
+
+## test: 运行测试
+test:
+	$(GO) test ./...
+
+## vet: 静态检查
+vet:
+	$(GO) vet ./...
+
+## fmt: 格式化
+fmt:
+	$(GO) fmt ./...
+
+## run: 运行开发版本
+run:
+	$(GO) run ./cmd/$(APP)
+
+## clean: 清理产物
+clean:
+	rm -rf $(BIN_DIR)
