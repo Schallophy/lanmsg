@@ -45,6 +45,18 @@ make node        # 无界面节点
 
 会话密钥从 secret + 双方握手 nonce 派生。只从 secret 派生的话，所有会话共用同一个 AEAD key，而帧计数器各自从 0 开始，nonce 会撞。见 `internal/transport/session.go` 的 `newSession`。
 
+### a.ctx 在构造后不可改
+
+`a.ctx` 在二十多处被无锁读取。`Start` 里不要再赋值它——那会与这些读取构成数据竞争。节点的生命周期由 `Close` 控制。
+
+### 附件路径必须带附件 id
+
+`AttachmentPath` 的路径由「设备名 + 文件名 + 日期」组成时，同名文件会互相覆盖。附件 id 必须进文件名。
+
+### 传输的文件块必须严格连续
+
+`appendFileChunk` 要求块的偏移正好等于上一个块的结尾。只统计「写入了多少字节」是不够的：重叠的块会让文件看起来完整，实际却留下空洞。
+
 ### Wails 绑定名
 
 服务在 `main` 包里，FQN 是 `main.Service.Method`，不是 import 路径。改服务方法名要同步改 `cmd/lanmsg/frontend/dist/main.js` 里的 `SVC` 常量。
