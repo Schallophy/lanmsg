@@ -32,15 +32,15 @@ func TestSessionsUseDistinctKeys(t *testing.T) {
 			if err != nil {
 				return
 			}
-			sess, _, err := Accept(conn, sec, HandshakeInfo{}, func(HandshakeInfo) (bool, string) {
-				return true, ""
+			sess, _, err := Accept(conn, sec, HandshakeInfo{}, func(HandshakeInfo) (bool, <-chan bool, string) {
+				return true, nil, ""
 			})
 			if err != nil {
 				return
 			}
 			serverReady <- sess
 		}()
-		c, _, err := Dial(context.Background(), ln.Addr().String(), sec, HandshakeInfo{})
+		c, _, err := Dial(context.Background(), ln.Addr().String(), sec, HandshakeInfo{}, nil)
 		if err != nil {
 			t.Fatalf("Dial: %v", err)
 		}

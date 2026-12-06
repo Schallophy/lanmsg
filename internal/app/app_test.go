@@ -54,6 +54,9 @@ func connectPair(t *testing.T, server, client *App) {
 }
 
 // waitForDial blocks until the address accepts connections.
+//
+// The probe connection is closed immediately and never speaks the protocol,
+// so the server treats it as a handshake that never completes.
 func waitForDial(t *testing.T, addr string) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
@@ -78,7 +81,7 @@ func TestTwoNodesExchangeText(t *testing.T) {
 	client.setSecret(sec)
 
 	// The server accepts the client without asking the user.
-	server.SetApprovalHandler(func(PeerView) bool { return true })
+	server.SetApprovalHandler(func(PeerView) ApprovalDecision { return ApprovalAllow })
 
 	connectPair(t, server, client)
 
@@ -133,7 +136,7 @@ func TestTwoNodesExchangeFile(t *testing.T) {
 	sec := newTestSecret(t)
 	server.setSecret(sec)
 	client.setSecret(sec)
-	server.SetApprovalHandler(func(PeerView) bool { return true })
+	server.SetApprovalHandler(func(PeerView) ApprovalDecision { return ApprovalAllow })
 
 	connectPair(t, server, client)
 
@@ -173,7 +176,7 @@ func TestTwoNodesExchangeImage(t *testing.T) {
 	sec := newTestSecret(t)
 	server.setSecret(sec)
 	client.setSecret(sec)
-	server.SetApprovalHandler(func(PeerView) bool { return true })
+	server.SetApprovalHandler(func(PeerView) ApprovalDecision { return ApprovalAllow })
 
 	connectPair(t, server, client)
 
@@ -208,7 +211,7 @@ func TestMismatchedSecretIsRefused(t *testing.T) {
 
 	server.setSecret(newTestSecret(t))
 	client.setSecret(newTestSecret(t))
-	server.SetApprovalHandler(func(PeerView) bool { return true })
+	server.SetApprovalHandler(func(PeerView) ApprovalDecision { return ApprovalAllow })
 
 	ln := mustListen(t)
 	addr := ln.Addr().String()

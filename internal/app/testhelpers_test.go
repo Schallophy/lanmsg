@@ -63,7 +63,7 @@ func (a *App) dialTestPeer(addr string) error {
 		NodeID:   a.nodeID,
 		Name:     a.name,
 		Platform: hostPlatform(),
-	})
+	}, nil)
 	if err != nil {
 		return err
 	}

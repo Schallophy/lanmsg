@@ -33,8 +33,8 @@ func TestSessionRoundTrip(t *testing.T) {
 		if err != nil {
 			return
 		}
-		sess, _, err := Accept(conn, sec, HandshakeInfo{NodeID: "server", Name: "server"}, func(HandshakeInfo) (bool, string) {
-			return true, ""
+		sess, _, err := Accept(conn, sec, HandshakeInfo{NodeID: "server", Name: "server"}, func(HandshakeInfo) (bool, <-chan bool, string) {
+			return true, nil, ""
 		})
 		if err != nil {
 			t.Errorf("Accept: %v", err)
@@ -43,7 +43,7 @@ func TestSessionRoundTrip(t *testing.T) {
 		serverReady <- sess
 	}()
 
-	client, peer, err := Dial(context.Background(), ln.Addr().String(), sec, HandshakeInfo{NodeID: "client", Name: "client"})
+	client, peer, err := Dial(context.Background(), ln.Addr().String(), sec, HandshakeInfo{NodeID: "client", Name: "client"}, nil)
 	if err != nil {
 		t.Fatalf("Dial: %v", err)
 	}
@@ -101,12 +101,12 @@ func TestHandshakeRejectsWrongSecret(t *testing.T) {
 		if err != nil {
 			return
 		}
-		Accept(conn, serverSecret, HandshakeInfo{NodeID: "server"}, func(HandshakeInfo) (bool, string) {
-			return true, ""
+		Accept(conn, serverSecret, HandshakeInfo{NodeID: "server"}, func(HandshakeInfo) (bool, <-chan bool, string) {
+			return true, nil, ""
 		})
 	}()
 
-	_, _, err = Dial(context.Background(), ln.Addr().String(), clientSecret, HandshakeInfo{NodeID: "client"})
+	_, _, err = Dial(context.Background(), ln.Addr().String(), clientSecret, HandshakeInfo{NodeID: "client"}, nil)
 	if err == nil {
 		t.Fatal("dial with the wrong secret succeeded")
 	}
@@ -125,12 +125,12 @@ func TestHandshakeRequiresApproval(t *testing.T) {
 		if err != nil {
 			return
 		}
-		Accept(conn, sec, HandshakeInfo{NodeID: "server"}, func(HandshakeInfo) (bool, string) {
-			return false, "denied by user"
+		Accept(conn, sec, HandshakeInfo{NodeID: "server"}, func(HandshakeInfo) (bool, <-chan bool, string) {
+			return false, nil, "denied by user"
 		})
 	}()
 
-	_, _, err = Dial(context.Background(), ln.Addr().String(), sec, HandshakeInfo{NodeID: "client"})
+	_, _, err = Dial(context.Background(), ln.Addr().String(), sec, HandshakeInfo{NodeID: "client"}, nil)
 	if err == nil {
 		t.Fatal("dial succeeded despite denial")
 	}
@@ -147,7 +147,7 @@ func TestLargeFrameSurvives(t *testing.T) {
 	serverReady := make(chan *Session, 1)
 	go func() {
 		conn, _ := ln.Accept()
-		sess, _, err := Accept(conn, sec, HandshakeInfo{}, func(HandshakeInfo) (bool, string) { return true, "" })
+		sess, _, err := Accept(conn, sec, HandshakeInfo{}, func(HandshakeInfo) (bool, <-chan bool, string) { return true, nil, "" })
 		if err != nil {
 			t.Errorf("Accept: %v", err)
 			return
@@ -155,7 +155,7 @@ func TestLargeFrameSurvives(t *testing.T) {
 		serverReady <- sess
 	}()
 
-	client, _, err := Dial(context.Background(), ln.Addr().String(), sec, HandshakeInfo{})
+	client, _, err := Dial(context.Background(), ln.Addr().String(), sec, HandshakeInfo{}, nil)
 	if err != nil {
 		t.Fatalf("Dial: %v", err)
 	}
@@ -195,14 +195,14 @@ func TestSessionCloseUnblocksRead(t *testing.T) {
 	serverReady := make(chan *Session, 1)
 	go func() {
 		conn, _ := ln.Accept()
-		sess, _, err := Accept(conn, sec, HandshakeInfo{}, func(HandshakeInfo) (bool, string) { return true, "" })
+		sess, _, err := Accept(conn, sec, HandshakeInfo{}, func(HandshakeInfo) (bool, <-chan bool, string) { return true, nil, "" })
 		if err != nil {
 			return
 		}
 		serverReady <- sess
 	}()
 
-	client, _, err := Dial(context.Background(), ln.Addr().String(), sec, HandshakeInfo{})
+	client, _, err := Dial(context.Background(), ln.Addr().String(), sec, HandshakeInfo{}, nil)
 	if err != nil {
 		t.Fatalf("Dial: %v", err)
 	}

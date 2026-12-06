@@ -11,17 +11,17 @@ type NoticeCode string
 
 // Notice codes.
 const (
-	NoticeDenied       NoticeCode = "denied"        // peer rejected the connection request
-	NoticeKeyMismatch  NoticeCode = "key-mismatch"  // shared secret differs
+	NoticeDenied       NoticeCode = "denied"         // peer rejected the connection request
+	NoticeKeyMismatch  NoticeCode = "key-mismatch"   // shared secret differs
 	NoticeProtocolErr  NoticeCode = "protocol-error" // malformed frame
-	NoticeShutdown     NoticeCode = "shutdown"      // peer is going away
-	NoticeIncompatible NoticeCode = "incompatible"  // version mismatch
+	NoticeShutdown     NoticeCode = "shutdown"       // peer is going away
+	NoticeIncompatible NoticeCode = "incompatible"   // version mismatch
 )
 
 // Notice is a human-readable out-of-band message.
 type Notice struct {
 	Code    NoticeCode `json:"code"`
-	Message string      `json:"message"`
+	Message string     `json:"message"`
 }
 
 // Hello is the handshake offer sent by the connecting node.
@@ -39,8 +39,15 @@ type Hello struct {
 }
 
 // HelloAck is the handshake response.
+//
+// A server that needs the user to approve the connection sends one ack with
+// Pending set, then a second ack with the real verdict once the user has
+// answered.
 type HelloAck struct {
-	Accepted    bool   `json:"accepted"`
+	Accepted bool `json:"accepted"`
+	// Pending means the server is waiting for the user to approve. The
+	// client should keep the connection open and wait for another ack.
+	Pending     bool   `json:"pending,omitempty"`
 	Version     uint8  `json:"version"`
 	NodeID      string `json:"nodeId"`
 	Name        string `json:"name"`

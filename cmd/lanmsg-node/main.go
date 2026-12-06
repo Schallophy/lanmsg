@@ -70,9 +70,9 @@ func main() {
 	}
 
 	// Accept every peer: this harness has no user to ask.
-	core.SetApprovalHandler(func(view app.PeerView) bool {
+	core.SetApprovalHandler(func(view app.PeerView) app.ApprovalDecision {
 		fmt.Printf("APPROVE %s %s\n", view.ID, view.Name)
-		return true
+		return app.ApprovalAllow
 	})
 
 	if err := core.Start(context.Background()); err != nil {

@@ -32,6 +32,9 @@ import (
 var (
 	ErrHandshakeFailed = errors.New("transport: handshake failed")
 	ErrClosed          = errors.New("transport: session closed")
+	// ErrPending means the peer is waiting for the user to approve the
+	// connection. The connection is still open.
+	ErrPending = errors.New("transport: 等待对方确认")
 )
 
 // Directional key labels. The two directions use distinct keys so that a
@@ -114,7 +117,7 @@ type HandshakeInfo struct {
 //
 // It returns the handshake nonces so that the session keys can be bound to
 // this specific connection.
-func clientHandshake(conn net.Conn, sec *secret.Secret, me HandshakeInfo) (HandshakeInfo, []byte, []byte, error) {
+func clientHandshake(conn net.Conn, sec *secret.Secret, me HandshakeInfo, onPending func()) (HandshakeInfo, []byte, []byte, error) {
 	nonce, err := secret.Nonce()
 	if err != nil {
 		return HandshakeInfo{}, nil, nil, err
@@ -147,9 +150,9 @@ func clientHandshake(conn net.Conn, sec *secret.Secret, me HandshakeInfo) (Hands
 	if frame.Type != protocol.TypeHelloAck {
 		return HandshakeInfo{}, nil, nil, fmt.Errorf("%w: unexpected frame %s", ErrHandshakeFailed, frame.Type)
 	}
-	var ack protocol.HelloAck
-	if err := protocol.UnmarshalJSON(frame.Payload, &ack); err != nil {
-		return HandshakeInfo{}, nil, nil, fmt.Errorf("%w: %s", ErrHandshakeFailed, err)
+	ack, err := readHelloAck(conn, frame, onPending)
+	if err != nil {
+		return HandshakeInfo{}, nil, nil, err
 	}
 	if !ack.Accepted {
 		reason := ack.Reason
@@ -173,11 +176,70 @@ func clientHandshake(conn net.Conn, sec *secret.Secret, me HandshakeInfo) (Hands
 	}, nonce, ack.Nonce, nil
 }
 
+// readHelloAck reads the handshake ack, following a pending ack to its
+// final verdict.
+//
+// The server may send an ack with Pending set while it waits for the user to
+// approve the connection. The client keeps waiting until the final ack
+// arrives.
+func readHelloAck(conn net.Conn, frame protocol.Frame, onPending func()) (protocol.HelloAck, error) {
+	var ack protocol.HelloAck
+	if err := protocol.UnmarshalJSON(frame.Payload, &ack); err != nil {
+		return ack, fmt.Errorf("%w: %s", ErrHandshakeFailed, err)
+	}
+	pending := ack.Pending
+	if pending && onPending != nil {
+		onPending()
+	}
+	for ack.Pending {
+		if err := conn.SetReadDeadline(time.Now().Add(3 * time.Minute)); err != nil {
+			return ack, err
+		}
+		next, err := protocol.ReadFrame(conn)
+		if err != nil {
+			conn.SetReadDeadline(time.Time{})
+			return ack, fmt.Errorf("%w: read final ack: %s", ErrHandshakeFailed, err)
+		}
+		if next.Type != protocol.TypeHelloAck {
+			conn.SetReadDeadline(time.Time{})
+			return ack, fmt.Errorf("%w: unexpected frame %s", ErrHandshakeFailed, next.Type)
+		}
+		// Decode into a fresh value: the JSON decoder leaves fields that are
+		// absent from the payload untouched, so reusing ack would keep the
+		// Pending flag from the previous ack.
+		var nextAck protocol.HelloAck
+		if err := protocol.UnmarshalJSON(next.Payload, &nextAck); err != nil {
+			conn.SetReadDeadline(time.Time{})
+			return ack, fmt.Errorf("%w: %s", ErrHandshakeFailed, err)
+		}
+		ack = nextAck
+	}
+	conn.SetReadDeadline(time.Time{})
+	if pending && !ack.Accepted {
+		// The peer waited for its user and was refused.
+		return ack, fmt.Errorf("%w: %s", ErrHandshakeFailed, ack.Reason)
+	}
+	return ack, nil
+}
+
+// ApprovalFunc decides whether an inbound connection may proceed.
+//
+// It returns the verdict and, when the decision waits for the user, a
+// channel that will carry the final answer.
+type ApprovalFunc func(info HandshakeInfo) (allow bool, wait <-chan bool, reason string)
+
+func approveNow(allow bool, reason string) ApprovalFunc {
+	return func(HandshakeInfo) (bool, <-chan bool, string) {
+		return allow, nil, reason
+	}
+}
+
 // serverHandshake performs the accepting side of the handshake.
 //
-// approve is consulted only after the client's proof has been verified, so a
-// node without the shared secret is rejected before the user is asked.
-func serverHandshake(conn net.Conn, sec *secret.Secret, me HandshakeInfo, approve func(HandshakeInfo) (bool, string)) (HandshakeInfo, []byte, []byte, error) {
+// The approve callback decides what happens. When it returns a channel to
+// wait on, the server tells the client it is waiting for the user, then
+// sends the final verdict once the user has answered.
+func serverHandshake(conn net.Conn, sec *secret.Secret, me HandshakeInfo, approve ApprovalFunc) (HandshakeInfo, []byte, []byte, error) {
 	conn.SetReadDeadline(time.Now().Add(15 * time.Second))
 	frame, err := protocol.ReadFrame(conn)
 	if err != nil {
@@ -207,8 +269,25 @@ func serverHandshake(conn net.Conn, sec *secret.Secret, me HandshakeInfo, approv
 		Platform:    hello.Platform,
 		Fingerprint: hello.Fingerprint,
 	}
-	ok, reason := approve(peer)
-	if !ok {
+	allowed, wait, reason := approve(peer)
+	if wait != nil {
+		// Tell the client to keep waiting for the user's answer.
+		ack := protocol.HelloAck{Pending: true}
+		payload, _ := protocol.MarshalJSON(ack)
+		if err := protocol.WriteFrame(conn, protocol.Frame{Type: protocol.TypeHelloAck, Payload: payload}); err != nil {
+			return peer, nil, nil, err
+		}
+		select {
+		case allowed = <-wait:
+		case <-time.After(3 * time.Minute):
+			allowed = false
+			reason = "请求超时"
+		}
+	}
+	if !allowed {
+		if reason == "" {
+			reason = "对方拒绝了连接"
+		}
 		ack := protocol.HelloAck{Accepted: false, Reason: reason}
 		payload, _ := protocol.MarshalJSON(ack)
 		protocol.WriteFrame(conn, protocol.Frame{Type: protocol.TypeHelloAck, Payload: payload})
@@ -240,13 +319,16 @@ func serverHandshake(conn net.Conn, sec *secret.Secret, me HandshakeInfo, approv
 }
 
 // Dial opens an encrypted session to a peer.
-func Dial(ctx context.Context, addr string, sec *secret.Secret, me HandshakeInfo) (*Session, HandshakeInfo, error) {
+//
+// onPending is called if the peer says it is waiting for its user to approve
+// the connection. The dial then blocks until the user answers.
+func Dial(ctx context.Context, addr string, sec *secret.Secret, me HandshakeInfo, onPending func()) (*Session, HandshakeInfo, error) {
 	d := net.Dialer{Timeout: 8 * time.Second}
 	conn, err := d.DialContext(ctx, "tcp", addr)
 	if err != nil {
 		return nil, HandshakeInfo{}, fmt.Errorf("transport: dial %s: %w", addr, err)
 	}
-	peer, clientNonce, serverNonce, err := clientHandshake(conn, sec, me)
+	peer, clientNonce, serverNonce, err := clientHandshake(conn, sec, me, onPending)
 	if err != nil {
 		conn.Close()
 		return nil, HandshakeInfo{}, err
@@ -260,7 +342,7 @@ func Dial(ctx context.Context, addr string, sec *secret.Secret, me HandshakeInfo
 }
 
 // Accept completes the server side of the handshake and returns a session.
-func Accept(conn net.Conn, sec *secret.Secret, me HandshakeInfo, approve func(HandshakeInfo) (bool, string)) (*Session, HandshakeInfo, error) {
+func Accept(conn net.Conn, sec *secret.Secret, me HandshakeInfo, approve ApprovalFunc) (*Session, HandshakeInfo, error) {
 	peer, clientNonce, serverNonce, err := serverHandshake(conn, sec, me, approve)
 	if err != nil {
 		return nil, peer, err

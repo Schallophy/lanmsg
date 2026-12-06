@@ -61,10 +61,9 @@ func main() {
 
 	// Approval requests are answered by the frontend, which calls back into
 	// the service.
-	core.SetApprovalHandler(func(view app.PeerView) bool {
-		// The real decision arrives out of band through ApprovePeer.
+	core.SetApprovalHandler(func(view app.PeerView) app.ApprovalDecision {
 		wailsApp.Event.Emit("lanmsg:approval", view)
-		return false
+		return app.ApprovalAsk
 	})
 
 	wailsApp.Window.NewWithOptions(application.WebviewWindowOptions{

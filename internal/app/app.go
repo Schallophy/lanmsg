@@ -76,14 +76,14 @@ type PeerView struct {
 
 // MessageView is the GUI-facing view of a message.
 type MessageView struct {
-	ID        string           `json:"id"`
-	PeerID    string           `json:"peerId"`
-	Direction string           `json:"direction"`
-	Kind      string           `json:"kind"`
-	Body      string           `json:"body"`
-	SentAt    int64            `json:"sentAt"`
-	CreatedAt int64            `json:"createdAt"`
-	Files     []FileView       `json:"files"`
+	ID        string     `json:"id"`
+	PeerID    string     `json:"peerId"`
+	Direction string     `json:"direction"`
+	Kind      string     `json:"kind"`
+	Body      string     `json:"body"`
+	SentAt    int64      `json:"sentAt"`
+	CreatedAt int64      `json:"createdAt"`
+	Files     []FileView `json:"files"`
 }
 
 // FileView is the GUI-facing view of an attachment.
@@ -116,15 +116,19 @@ type App struct {
 	mu       sync.RWMutex
 	peers    map[string]*peerState
 	sessions map[string]*transport.Session
+	// dialing holds the peers with a connection attempt in flight, so that
+	// the retry loop does not open a second connection while the first is
+	// still waiting for the peer's user to approve.
+	dialing map[string]bool
 
-	disc *discovery.Discoverer
-	ctx  context.Context
+	disc   *discovery.Discoverer
+	ctx    context.Context
 	cancel context.CancelFunc
 
 	// pendingApprovals holds inbound connections waiting for the user.
 	pendingMu    sync.Mutex
 	pending      map[string]chan bool
-	approvalSink func(PeerView) bool
+	approvalSink func(PeerView) ApprovalDecision
 
 	events chan Event
 }
@@ -136,13 +140,12 @@ type peerState struct {
 	address string
 }
 
-
 // Event is something the GUI may want to react to.
 type Event struct {
-	Type    string      `json:"type"`
-	PeerID  string      `json:"peerId,omitempty"`
+	Type    string       `json:"type"`
+	PeerID  string       `json:"peerId,omitempty"`
 	Message *MessageView `json:"message,omitempty"`
-	Text    string      `json:"text,omitempty"`
+	Text    string       `json:"text,omitempty"`
 }
 
 // Event types.
@@ -166,6 +169,7 @@ func New(opts Options) (*App, error) {
 		name:     defaultNodeName(),
 		peers:    map[string]*peerState{},
 		sessions: map[string]*transport.Session{},
+		dialing:  map[string]bool{},
 		pending:  map[string]chan bool{},
 		ctx:      ctx,
 		cancel:   cancel,
@@ -215,12 +219,25 @@ func (a *App) SetName(name string) {
 	a.store.SetSetting(a.ctx, SettingNodeName, name)
 }
 
-// SetApprovalHandler installs the callback used to ask the user whether an
-// unknown peer may connect.
+// ApprovalDecision says how an inbound connection should be handled.
+type ApprovalDecision int
+
+// Approval decisions.
+const (
+	// ApprovalAsk waits for the user to answer in the GUI.
+	ApprovalAsk ApprovalDecision = iota
+	// ApprovalAllow accepts the connection straight away.
+	ApprovalAllow
+	// ApprovalDeny rejects the connection.
+	ApprovalDeny
+)
+
+// SetApprovalHandler installs the callback used to decide about inbound
+// connections.
 //
-// The handler is called from the network goroutine, so it must not block for
-// long; use ResolveApproval for the asynchronous answer.
-func (a *App) SetApprovalHandler(fn func(PeerView) bool) {
+// The callback may return ApprovalAsk, in which case the connection waits
+// for the user until ResolveApproval is called.
+func (a *App) SetApprovalHandler(fn func(PeerView) ApprovalDecision) {
 	a.pendingMu.Lock()
 	a.approvalSink = fn
 	a.pendingMu.Unlock()
@@ -228,20 +245,22 @@ func (a *App) SetApprovalHandler(fn func(PeerView) bool) {
 
 // ResolveApproval answers a pending connection request.
 //
-// The approval handler may either answer on its own or block until this is
-// called. When the handler is still waiting, this unblocks it.
+// The channel is buffered, so an answer that arrives before the handler
+// starts waiting is not lost.
 func (a *App) ResolveApproval(peerID string, allow bool) {
 	a.pendingMu.Lock()
 	ch, ok := a.pending[peerID]
-	if ok {
-		delete(a.pending, peerID)
-	}
 	a.pendingMu.Unlock()
-	if ok {
-		select {
-		case ch <- allow:
-		default:
-		}
+	if !ok {
+		return
+	}
+	if allow {
+		// Remember the peer so that it is not asked about again.
+		a.store.SetPeerApproved(a.ctx, peerID, true)
+	}
+	select {
+	case ch <- allow:
+	default:
 	}
 }
 
@@ -417,6 +436,7 @@ func (a *App) startDiscovery() error {
 	})
 	return nil
 }
+
 // onPeerDiscovered records a discovered peer and tries to connect.
 func (a *App) onPeerDiscovered(p discovery.Peer) {
 	if p.ID == a.nodeID {
