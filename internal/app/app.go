@@ -175,6 +175,11 @@ func New(opts Options) (*App, error) {
 		cancel:   cancel,
 		events:   make(chan Event, 256),
 	}
+	// The clipboard is ready before the GUI can ask for it.
+	if err := clip.Init(); err != nil {
+		// A missing clipboard must not stop the node from working.
+		fmt.Fprintf(os.Stderr, "lanmsg: clipboard unavailable: %v\n", err)
+	}
 	return a, nil
 }
 
@@ -273,10 +278,6 @@ func (a *App) Start(ctx context.Context) error {
 	}
 	if err := a.loadSecret(); err != nil {
 		return err
-	}
-	if err := clip.Init(); err != nil {
-		// A missing clipboard must not stop the node from working.
-		fmt.Fprintf(os.Stderr, "lanmsg: clipboard unavailable: %v\n", err)
 	}
 	if err := a.listen(); err != nil {
 		return err
