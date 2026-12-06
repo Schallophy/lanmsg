@@ -267,9 +267,26 @@ func (a *App) handleInbound(conn net.Conn) {
 	go a.readLoop(sess, peer.NodeID)
 }
 
+// abortPeerFiles discards the unfinished file transfers of a peer.
+func abortPeerFiles(peerID string) {
+	fileMu.Lock()
+	var stale []*fileWriter
+	for key, w := range fileWriters {
+		if len(key) > len(peerID) && key[:len(peerID)+1] == peerID+"/" {
+			stale = append(stale, w)
+			delete(fileWriters, key)
+		}
+	}
+	fileMu.Unlock()
+	for _, w := range stale {
+		w.abort()
+	}
+}
+
 // readLoop processes incoming frames until the session ends.
 func (a *App) readLoop(sess *transport.Session, peerID string) {
 	defer sess.Close()
+	defer abortPeerFiles(peerID)
 
 	for {
 		frame, err := sess.Read()
@@ -392,8 +409,14 @@ func (a *App) peerName(peerID string) string {
 type fileWriter struct {
 	path string
 	f    *os.File
-	size int64
 	meta protocol.FileMeta
+
+	// mu guards size and the file handle against concurrent chunks.
+	mu   sync.Mutex
+	size int64
+	// written tracks which byte ranges have been filled so that a peer
+	// cannot write past the size it declared.
+	written map[int64]bool
 }
 
 var (
@@ -414,8 +437,19 @@ func (a *App) beginFile(peerID string, meta protocol.FileMeta) {
 	if err != nil {
 		return
 	}
+	w := &fileWriter{
+		path:    path,
+		f:       f,
+		meta:    meta,
+		written: map[int64]bool{},
+	}
 	fileMu.Lock()
-	fileWriters[peerID+"/"+meta.ID] = &fileWriter{path: path, f: f, meta: meta}
+	// A second transfer with the same id replaces the first one; the old
+	// file is closed so it does not leak.
+	if old, ok := fileWriters[peerID+"/"+meta.ID]; ok {
+		old.abort()
+	}
+	fileWriters[peerID+"/"+meta.ID] = w
 	fileMu.Unlock()
 }
 
@@ -427,10 +461,30 @@ func (a *App) appendFileChunk(peerID string, chunk protocol.FileChunk) {
 	if w == nil {
 		return
 	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	// Refuse anything past the size the peer declared, and refuse to
+	// overwrite a range that was already written.
+	if chunk.Offset < 0 || chunk.Offset+int64(len(chunk.Data)) > w.meta.Size {
+		return
+	}
+	if w.written[chunk.Offset] {
+		return
+	}
 	if _, err := w.f.WriteAt(chunk.Data, chunk.Offset); err != nil {
 		return
 	}
+	w.written[chunk.Offset] = true
 	w.size += int64(len(chunk.Data))
+}
+
+// abort closes an unfinished transfer and removes its partial file.
+func (w *fileWriter) abort() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.f.Close()
+	os.Remove(w.path)
 }
 
 // endFile completes an inbound file transfer and stores the message.
@@ -442,7 +496,18 @@ func (a *App) endFile(peerID, id string) {
 	if w == nil {
 		return
 	}
+	w.mu.Lock()
 	w.f.Close()
+	size := w.size
+	complete := size == w.meta.Size
+	w.mu.Unlock()
+
+	if !complete {
+		// The peer stopped early; keep what arrived but drop the partial
+		// file so it does not sit on disk as a broken attachment.
+		os.Remove(w.path)
+		return
+	}
 
 	now := time.Now()
 	msg := store.Message{
@@ -457,7 +522,7 @@ func (a *App) endFile(peerID, id string) {
 			ID:        w.meta.ID,
 			Name:      w.meta.Name,
 			MIME:      w.meta.MIME,
-			Size:      w.size,
+			Size:      size,
 			Path:      w.path,
 			CreatedAt: now.UnixMilli(),
 		}},

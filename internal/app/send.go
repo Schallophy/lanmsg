@@ -53,6 +53,12 @@ func (a *App) SendText(peerID, text string) error {
 	return nil
 }
 
+// MaxInlineImageSize is the largest image that may travel as an inline image.
+//
+// Inline images travel as a single frame, so they must fit in one protocol
+// payload. The bytes are base64 encoded in JSON, which adds about a third.
+const MaxInlineImageSize = 4 << 20 // 4 MiB
+
 // SendImage sends an image file to a peer as an inline image.
 func (a *App) SendImage(peerID, path string) error {
 	sess, err := a.session(peerID)
@@ -63,8 +69,10 @@ func (a *App) SendImage(peerID, path string) error {
 	if err != nil {
 		return fmt.Errorf("app: read image: %w", err)
 	}
-	if len(data) > MaxFileSize {
-		return ErrMessageTooBig
+	// Base64 grows the payload by about a third, and the result must still
+	// fit in one protocol frame.
+	if len(data) > MaxInlineImageSize {
+		return fmt.Errorf("app: 图片超过 %d MB，请用文件方式发送", MaxInlineImageSize>>20)
 	}
 
 	id := transport.RandomID()
