@@ -99,6 +99,13 @@ func DataDir() (string, error) {
 }
 
 func (s *Store) migrate(ctx context.Context) error {
+	// A database from the point-to-point days has a different `attachments`
+	// table. `CREATE TABLE IF NOT EXISTS` would leave it in place, and every
+	// query against the new shape would fail. Detect it and move it aside.
+	if err := s.migrateLegacy(ctx); err != nil {
+		return err
+	}
+
 	schema := `
 CREATE TABLE IF NOT EXISTS records (
     origin    TEXT    NOT NULL,
@@ -157,6 +164,50 @@ CREATE TABLE IF NOT EXISTS settings (
 `
 	if _, err := s.db.ExecContext(ctx, schema); err != nil {
 		return fmt.Errorf("store: migrate: %w", err)
+	}
+	return nil
+}
+
+// migrateLegacy moves a point-to-point database out of the way.
+//
+// The old version kept private conversations in `messages` and `peers`.
+// The shared log has no place for them: a message written to one peer has no
+// origin or sequence number, and inventing them would put words in a node's
+// mouth that it never wrote. So the old tables are renamed rather than
+// dropped: the data is still there if someone wants it, and the new schema
+// starts clean.
+//
+// Renaming instead of dropping is deliberate. A migration that silently
+// deletes someone's message history is not a migration.
+func (s *Store) migrateLegacy(ctx context.Context) error {
+	var hasOld int
+	err := s.db.QueryRowContext(ctx, `
+SELECT COUNT(*) FROM sqlite_master
+WHERE type = 'table' AND name = 'messages'`).Scan(&hasOld)
+	if err != nil {
+		return fmt.Errorf("store: check legacy schema: %w", err)
+	}
+	if hasOld == 0 {
+		return nil
+	}
+
+	// The old attachments table references messages, so it goes first.
+	tables := []string{"attachments", "messages", "peers"}
+	for _, t := range tables {
+		var exists int
+		err := s.db.QueryRowContext(ctx, `
+SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?`, t).Scan(&exists)
+		if err != nil {
+			return fmt.Errorf("store: check legacy table %s: %w", t, err)
+		}
+		if exists == 0 {
+			continue
+		}
+		legacy := t + "_legacy"
+		if _, err := s.db.ExecContext(ctx,
+			fmt.Sprintf(`ALTER TABLE %s RENAME TO %s`, t, legacy)); err != nil {
+			return fmt.Errorf("store: set aside legacy table %s: %w", t, err)
+		}
 	}
 	return nil
 }
