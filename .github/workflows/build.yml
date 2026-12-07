@@ -36,8 +36,13 @@ jobs:
       - name: Go tests
         run: go test -tags purego ./...
 
+      # The race detector needs cgo, and cgo makes the Wails GUI package
+      # want GTK4. Running it over ./internal/... covers every package that
+      # holds logic and leaves out the GUI wiring in ./cmd/.
       - name: Go tests with the race detector
-        run: go test -race -tags purego ./...
+        env:
+          CGO_ENABLED: "1"
+        run: go test -race -tags purego ./internal/...
 
       - name: Frontend tests
         run: |
