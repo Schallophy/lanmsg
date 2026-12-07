@@ -28,10 +28,31 @@ type Message struct {
 	Clock vclock.Clock
 	// Records are the records being sent.
 	Records []record.Record
+	// Links says which attachments belong to which record.
+	//
+	// The bytes themselves travel once per hash, in Attachments; this says
+	// which of them to hang on which record.
+	Links []Link
 	// Attachments are the attachment bytes, keyed by content hash.
 	Attachments map[string][]byte
 	// Ranges says which records the sender wants.
 	Ranges []vclock.Range
+}
+
+// Link ties a record to its attachments.
+type Link struct {
+	Record      record.ID
+	Attachments []record.Attachment
+}
+
+// AttachmentsFor returns the attachments that belong to a record.
+func (m Message) AttachmentsFor(id record.ID) []record.Attachment {
+	for _, l := range m.Links {
+		if l.Record == id {
+			return l.Attachments
+		}
+	}
+	return nil
 }
 
 // Kind is the type of a sync message.
@@ -113,6 +134,9 @@ func (s *Service) Collect(ctx context.Context, ranges []vclock.Range) (Message, 
 			atts, err := s.store.Attachments(ctx, rec.ID)
 			if err != nil {
 				return Message{}, err
+			}
+			if len(atts) > 0 {
+				out.Links = append(out.Links, Link{Record: rec.ID, Attachments: atts})
 			}
 			for _, att := range atts {
 				if _, ok := attachments[att.Hash]; ok {

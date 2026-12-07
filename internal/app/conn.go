@@ -295,14 +295,22 @@ func (a *App) handleFrame(sess *transport.Session, peerID string, frame protocol
 
 // handleSync processes a sync message and answers it.
 func (a *App) handleSync(sess *transport.Session, peerID string, msg sync.Message, syncer *sync.Service) error {
-	// Records that arrive are stored and replicated onwards.
+	// Records that arrive are stored, shown, and passed on.
+	//
+	// Relaying only what is new keeps a record from going round the network
+	// forever: a node that already has it stays quiet.
 	for _, rec := range msg.Records {
-		if err := a.log.Apply(a.ctx, rec, msg.Attachments); err != nil {
+		added, err := a.log.Apply(a.ctx, rec, msg.Attachments, msg.AttachmentsFor(rec.ID))
+		if err != nil {
 			// A record that fails to verify is dropped, but the session
 			// carries on.
 			continue
 		}
+		if !added {
+			continue
+		}
 		a.emitRecord(rec)
+		a.pushToPeersExcept(rec, peerID)
 	}
 
 	reply, err := syncer.Handle(a.ctx, msg, sessionPeer{sess: sess})

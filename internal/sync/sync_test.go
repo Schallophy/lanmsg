@@ -100,7 +100,7 @@ func TestTwoNodesExchangeRecords(t *testing.T) {
 
 	// Bob stores it.
 	for _, rec := range answer.Records {
-		if err := bob.Apply(ctx, rec, answer.Attachments); err != nil {
+		if _, err := bob.Apply(ctx, rec, answer.Attachments, answer.AttachmentsFor(rec.ID)); err != nil {
 			t.Fatalf("apply: %v", err)
 		}
 	}
@@ -155,10 +155,10 @@ func TestSyncIsBidirectional(t *testing.T) {
 	fromBob, _ := bobSync.Handle(ctx, aliceOut.last(), &collector{})
 
 	for _, rec := range fromAlice.Records {
-		bob.Apply(ctx, rec, fromAlice.Attachments)
+		_, _ = bob.Apply(ctx, rec, fromAlice.Attachments, fromAlice.AttachmentsFor(rec.ID))
 	}
 	for _, rec := range fromBob.Records {
-		alice.Apply(ctx, rec, fromBob.Attachments)
+		_, _ = alice.Apply(ctx, rec, fromBob.Attachments, fromBob.AttachmentsFor(rec.ID))
 	}
 
 	// Both now hold both records.
@@ -188,7 +188,7 @@ func TestSyncStopsWhenNothingIsMissing(t *testing.T) {
 	req := out.last()
 	answer, _ := aliceSync.Handle(ctx, req, &collector{})
 	for _, rec := range answer.Records {
-		bob.Apply(ctx, rec, answer.Attachments)
+		_, _ = bob.Apply(ctx, rec, answer.Attachments, answer.AttachmentsFor(rec.ID))
 	}
 
 	// A second exchange finds nothing missing.
@@ -217,7 +217,7 @@ func TestTombstoneTravelsToTheOtherNode(t *testing.T) {
 	bobSync.Handle(ctx, hello, out)
 	answer, _ := aliceSync.Handle(ctx, out.last(), &collector{})
 	for _, rec := range answer.Records {
-		bob.Apply(ctx, rec, answer.Attachments)
+		_, _ = bob.Apply(ctx, rec, answer.Attachments, answer.AttachmentsFor(rec.ID))
 	}
 
 	// Now Alice deletes it.
@@ -236,7 +236,7 @@ func TestTombstoneTravelsToTheOtherNode(t *testing.T) {
 	bobSync.Handle(ctx, hello2, out2)
 	answer2, _ := aliceSync.Handle(ctx, out2.last(), &collector{})
 	for _, rec := range answer2.Records {
-		if err := bob.Apply(ctx, rec, answer2.Attachments); err != nil {
+		if _, err := bob.Apply(ctx, rec, answer2.Attachments, answer2.AttachmentsFor(rec.ID)); err != nil {
 			t.Fatalf("apply: %v", err)
 		}
 	}

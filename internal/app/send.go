@@ -162,26 +162,61 @@ func (a *App) afterWrite(rec record.Record) {
 }
 
 // pushToPeers sends a record to every connected peer.
+//
+// The record's attachments travel with it, so that an image or a file arrives
+// complete rather than as a reference to bytes the peer does not have.
 func (a *App) pushToPeers(rec record.Record) {
+	a.pushToPeersExcept(rec, "")
+}
+
+// pushToPeersExcept sends a record to every connected peer but one.
+//
+// A record that arrived on a session is not sent back down it: the sender
+// already has it.
+func (a *App) pushToPeersExcept(rec record.Record, skipPeer string) {
 	a.mu.RLock()
 	sessions := make([]*transport.Session, 0, len(a.sessions))
-	for _, s := range a.sessions {
+	for id, s := range a.sessions {
+		if id == skipPeer {
+			continue
+		}
 		sessions = append(sessions, s)
 	}
 	a.mu.RUnlock()
+	if len(sessions) == 0 {
+		return
+	}
 
-	for _, s := range sessions {
+	msg := sync.Message{
+		Kind:    sync.KindRecords,
+		Records: []record.Record{rec},
+	}
+	if a.store != nil {
+		atts, err := a.store.Attachments(a.ctx, rec.ID)
+		if err == nil && len(atts) > 0 {
+			msg.Links = append(msg.Links, sync.Link{Record: rec.ID, Attachments: atts})
+			bytes := map[string][]byte{}
+			for _, att := range atts {
+				data, err := a.store.AttachmentBytes(a.ctx, att.Hash)
+				if err != nil {
+					continue
+				}
+				bytes[att.Hash] = data
+			}
+			if len(bytes) > 0 {
+				msg.Attachments = bytes
+			}
+		}
+	}
+
+	payload, err := sync.Encode(msg)
+	if err != nil {
+		return
+	}
+	for _, sess := range sessions {
 		go func(sess *transport.Session) {
-			msg := sync.Message{
-				Kind:    sync.KindRecords,
-				Records: []record.Record{rec},
-			}
-			payload, err := sync.Encode(msg)
-			if err != nil {
-				return
-			}
 			sess.Write(protocol.Frame{Type: protocol.TypeRecord, Payload: payload})
-		}(s)
+		}(sess)
 	}
 }
 

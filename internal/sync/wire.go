@@ -19,6 +19,21 @@ type wire struct {
 	Ranges      []wireRange       `json:"ranges,omitempty"`
 	Records     []wireRecord      `json:"records,omitempty"`
 	Attachments map[string]string `json:"attachments,omitempty"`
+	Links       []wireLink        `json:"links,omitempty"`
+}
+
+// wireLink says which attachments hang on which record.
+type wireLink struct {
+	Origin string       `json:"origin"`
+	Seq    uint64       `json:"seq"`
+	Items  []wireAttach `json:"items"`
+}
+
+type wireAttach struct {
+	Hash string `json:"hash"`
+	Name string `json:"name,omitempty"`
+	MIME string `json:"mime,omitempty"`
+	Size int64  `json:"size"`
 }
 
 type wireRange struct {
@@ -70,6 +85,15 @@ func Encode(msg Message) ([]byte, error) {
 	}
 	for hash, data := range msg.Attachments {
 		w.Attachments[hash] = base64.StdEncoding.EncodeToString(data)
+	}
+	for _, link := range msg.Links {
+		wl := wireLink{Origin: link.Record.Origin, Seq: link.Record.Seq}
+		for _, a := range link.Attachments {
+			wl.Items = append(wl.Items, wireAttach{
+				Hash: a.Hash, Name: a.Name, MIME: a.MIME, Size: a.Size,
+			})
+		}
+		w.Links = append(w.Links, wl)
 	}
 	if len(w.Clock) == 0 {
 		w.Clock = nil
@@ -144,6 +168,16 @@ func Decode(data []byte) (Message, error) {
 	}
 	if len(msg.Attachments) == 0 {
 		msg.Attachments = nil
+	}
+	for _, link := range w.Links {
+		id := record.ID{Origin: link.Origin, Seq: link.Seq}
+		out := Link{Record: id}
+		for _, a := range link.Items {
+			out.Attachments = append(out.Attachments, record.Attachment{
+				Hash: a.Hash, Name: a.Name, MIME: a.MIME, Size: a.Size,
+			})
+		}
+		msg.Links = append(msg.Links, out)
 	}
 	return msg, nil
 }

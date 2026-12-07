@@ -178,23 +178,41 @@ func (s *Service) WriteRestore(ctx context.Context, target record.Target) (recor
 //
 // It verifies the signature, stores the record and its attachments, and
 // applies any deletion it carries.
-func (s *Service) Apply(ctx context.Context, r record.Record, attachments map[string][]byte) error {
+//
+// attachments holds the bytes, keyed by content hash. links says which of
+// them belong to this record; a message may carry the bytes for several
+// records at once.
+//
+// It reports whether the record was new to this node, so that the caller can
+// pass it on to the nodes behind it.
+func (s *Service) Apply(ctx context.Context, r record.Record, attachments map[string][]byte, links []record.Attachment) (bool, error) {
 	if !r.Kind.Valid() {
-		return fmt.Errorf("%w: 未知的记录类型 %q", ErrBadRecord, r.Kind)
+		return false, fmt.Errorf("%w: 未知的记录类型 %q", ErrBadRecord, r.Kind)
 	}
 	if len(r.Author) > 0 {
 		if err := identity.Verify(r.Author, r.SigningBytes(), r.Signature); err != nil {
-			return fmt.Errorf("%w: 签名校验失败", ErrBadRecord)
+			return false, fmt.Errorf("%w: 签名校验失败", ErrBadRecord)
 		}
 	}
 
-	if _, err := s.store.PutRecord(ctx, r); err != nil {
-		return err
+	added, err := s.store.PutRecord(ctx, r)
+	if err != nil {
+		return false, err
 	}
-	for hash, data := range attachments {
-		att := record.Attachment{Hash: hash, Name: hash, Size: int64(len(data))}
+	if !added {
+		// The record is already known; its attachments came with it the
+		// first time. Nothing to relay.
+		return false, nil
+	}
+
+	// Attach the bytes that belong to this record.
+	for _, att := range links {
+		data, ok := attachments[att.Hash]
+		if !ok {
+			continue
+		}
 		if err := s.store.PutAttachment(ctx, r, att, data); err != nil {
-			return err
+			return false, err
 		}
 	}
 
@@ -205,13 +223,13 @@ func (s *Service) Apply(ctx context.Context, r record.Record, attachments map[st
 	if target, ok := r.DeleteTarget(); ok {
 		if r.Kind == record.KindDelete {
 			if err := s.applyDelete(ctx, target); err != nil {
-				return err
+				return false, err
 			}
 		}
 	}
 	// A deletion that arrived before its record now takes effect.
 	s.applyPending(ctx, r.ID)
-	return nil
+	return true, nil
 }
 
 // applyDelete removes the content of the records a target covers.

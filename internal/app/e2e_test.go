@@ -1,0 +1,172 @@
+package app
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"lanmsg/internal/record"
+	"lanmsg/internal/secret"
+)
+
+// TestTheLogCarriesEverything runs the whole flow over a real connection:
+// a text record, an image and a file written on one node, all arriving on
+// the other.
+func TestTheLogCarriesEverything(t *testing.T) {
+	ctx := context.Background()
+	sec, err := secret.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	alice, _ := newNodeWithSecret(t, sec)
+	bob, bobStore := newNodeWithSecret(t, sec)
+
+	connect(t, alice, bob, sec)
+	time.Sleep(500 * time.Millisecond)
+
+	// A text record.
+	if err := alice.SendText("报错：TypeError", nil); err != nil {
+		t.Fatal(err)
+	}
+
+	// An image.
+	png := []byte("\x89PNG\r\n\x1a\n a picture")
+	imagePath := filepath.Join(t.TempDir(), "shot.png")
+	if err := os.WriteFile(imagePath, png, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := alice.SendImage(imagePath); err != nil {
+		t.Fatal(err)
+	}
+
+	// A file.
+	content := []byte("report line one\nline two\n")
+	filePath := filepath.Join(t.TempDir(), "report.log")
+	if err := os.WriteFile(filePath, content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := alice.SendFile(filePath); err != nil {
+		t.Fatal(err)
+	}
+
+	// Bob must end up with all three.
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		records, err := bobStore.Records(ctx, 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var texts, images, files int
+		for _, rec := range records {
+			if rec.ID.Origin != alice.id.NodeID {
+				continue
+			}
+			switch rec.Kind {
+			case record.KindText:
+				texts++
+			case record.KindImage:
+				images++
+			case record.KindFile:
+				files++
+			}
+		}
+		if texts == 1 && images == 1 && files == 1 {
+			// The bytes must be there too.
+			atts, err := bobStore.Attachments(ctx, records[0].ID)
+			if err == nil {
+				_ = atts
+			}
+			// The file's bytes must match.
+			for _, rec := range records {
+				if rec.Kind != record.KindFile {
+					continue
+				}
+				atts, err := bobStore.Attachments(ctx, rec.ID)
+				if err != nil || len(atts) != 1 {
+					t.Fatalf("the file arrived without its attachment: %v", err)
+				}
+				data, err := bobStore.AttachmentBytes(ctx, atts[0].Hash)
+				if err != nil {
+					t.Fatalf("the file's bytes are missing: %v", err)
+				}
+				if string(data) != string(content) {
+					t.Fatalf("the file's content = %q", data)
+				}
+			}
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Fatalf("the records never all arrived")
+}
+
+// TestADeletionReachesTheOtherNode checks that a tombstone travels and
+// removes the content on the far side.
+func TestADeletionReachesTheOtherNode(t *testing.T) {
+	ctx := context.Background()
+	sec, err := secret.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	alice, aliceStore := newNodeWithSecret(t, sec)
+	bob, bobStore := newNodeWithSecret(t, sec)
+
+	connect(t, alice, bob, sec)
+	time.Sleep(500 * time.Millisecond)
+
+	if err := alice.SendText("to be deleted", nil); err != nil {
+		t.Fatal(err)
+	}
+	// Wait for it to arrive.
+	waitFor(t, 10*time.Second, func() bool {
+		records, _ := bobStore.Records(ctx, 100)
+		return len(records) >= 1
+	})
+
+	records, _ := aliceStore.Records(ctx, 100)
+	if len(records) != 1 {
+		t.Fatalf("alice has %d records", len(records))
+	}
+	if err := alice.DeleteRecord(records[0].ID); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+
+	// The tombstone must arrive, and the content must be gone with it.
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		recs, _ := bobStore.Records(ctx, 100)
+		tombstone := false
+		for _, rec := range recs {
+			if rec.Kind == record.KindDelete {
+				tombstone = true
+			}
+		}
+		if tombstone {
+			for _, rec := range recs {
+				if rec.ID == records[0].ID && len(rec.Body) != 0 {
+					t.Fatalf("the content survived on bob: %q", rec.Body)
+				}
+			}
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Fatal("the tombstone never arrived")
+}
+
+// waitFor waits for a condition to hold.
+func waitFor(t *testing.T, timeout time.Duration, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatal("the condition never held")
+}

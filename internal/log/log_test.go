@@ -172,7 +172,7 @@ func TestDeletionThatArrivesEarlyIsHeld(t *testing.T) {
 		Kind:    record.KindDelete,
 		Body:    record.EncodeTarget(record.Target{Origin: "other", From: 5, To: 5}),
 	}
-	if err := svc.Apply(ctx, tomb, nil); err != nil {
+	if _, err := svc.Apply(ctx, tomb, nil, nil); err != nil {
 		t.Fatalf("apply: %v", err)
 	}
 
@@ -183,7 +183,7 @@ func TestDeletionThatArrivesEarlyIsHeld(t *testing.T) {
 		Kind:    record.KindText,
 		Body:    []byte("late"),
 	}
-	if err := svc.Apply(ctx, content, nil); err != nil {
+	if _, err := svc.Apply(ctx, content, nil, nil); err != nil {
 		t.Fatalf("apply: %v", err)
 	}
 
@@ -208,7 +208,7 @@ func TestApplyRejectsABadSignature(t *testing.T) {
 		Body:    []byte("forged"),
 		Author:  make([]byte, 32),
 	}
-	if err := svc.Apply(ctx, bad, nil); err == nil {
+	if _, err := svc.Apply(ctx, bad, nil, nil); err == nil {
 		t.Fatal("a record with a bad signature was accepted")
 	}
 }
@@ -230,7 +230,7 @@ func TestApplyVerifiesTheSignature(t *testing.T) {
 	}
 	r.Signature = other.Sign(r.SigningBytes())
 
-	if err := svc.Apply(ctx, r, nil); err != nil {
+	if _, err := svc.Apply(ctx, r, nil, nil); err != nil {
 		t.Fatalf("apply: %v", err)
 	}
 }
@@ -255,7 +255,7 @@ func TestLamportClockMovesForward(t *testing.T) {
 		Author:  other.Public,
 	}
 	r.Signature = other.Sign(r.SigningBytes())
-	svc.Apply(ctx, r, nil)
+	_, _ = svc.Apply(ctx, r, nil, nil)
 
 	if svc.Lamport() != 100 {
 		t.Fatalf("lamport = %d, want 100", svc.Lamport())
