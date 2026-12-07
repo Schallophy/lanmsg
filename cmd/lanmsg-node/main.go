@@ -13,11 +13,13 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
 	"lanmsg/internal/app"
+	"lanmsg/internal/record"
 	"lanmsg/internal/store"
 )
 
@@ -106,23 +108,46 @@ func main() {
 			if line == "" {
 				continue
 			}
-			// "img <path>" sends an image, "file <path>" a file, anything
-			// else is a text message.
+			// "cap" prints what the log costs.
+			if line == "cap" {
+				c, err := core.Capacity()
+				if err != nil {
+					fmt.Printf("SEND-ERROR %v\n", err)
+					continue
+				}
+				fmt.Printf("CAP records=%d attachments=%d attachmentBytes=%d orphans=%d orphanBytes=%d total=%d\n",
+					c.Records, c.Attachments, c.AttachmentBytes, c.Orphans, c.OrphanBytes, c.TotalBytes)
+				continue
+			}
+			// "img <path>" sends an image, "file <path>" a file, "del <id>"
+			// deletes a record. Anything else is a text message.
 			if kind, rest, ok := strings.Cut(line, " "); ok {
-				path := strings.TrimSpace(rest)
+				arg := strings.TrimSpace(rest)
 				switch kind {
 				case "img":
-					if err := core.SendImage(path); err != nil {
+					if err := core.SendImage(arg); err != nil {
 						fmt.Printf("SEND-ERROR %v\n", err)
 					} else {
-						fmt.Printf("SENT-IMAGE %q\n", path)
+						fmt.Printf("SENT-IMAGE %q\n", arg)
 					}
 					continue
 				case "file":
-					if err := core.SendFile(path); err != nil {
+					if err := core.SendFile(arg); err != nil {
 						fmt.Printf("SEND-ERROR %v\n", err)
 					} else {
-						fmt.Printf("SENT-FILE %q\n", path)
+						fmt.Printf("SENT-FILE %q\n", arg)
+					}
+					continue
+				case "del":
+					id, ok := parseRecordID(arg)
+					if !ok {
+						fmt.Printf("SEND-ERROR 记录编号 %q 无法识别\n", arg)
+						continue
+					}
+					if err := core.DeleteRecord(id); err != nil {
+						fmt.Printf("SEND-ERROR %v\n", err)
+					} else {
+						fmt.Printf("DELETED %s\n", id)
 					}
 					continue
 				}
@@ -142,4 +167,19 @@ func main() {
 	case <-time.After(*timeout):
 	}
 	fmt.Println("STOPPED")
+}
+
+// parseRecordID reads a record id written as "origin:seq".
+func parseRecordID(s string) (record.ID, bool) {
+	for i := len(s) - 1; i >= 0; i-- {
+		if s[i] != ':' {
+			continue
+		}
+		seq, err := strconv.ParseUint(s[i+1:], 10, 64)
+		if err != nil {
+			return record.ID{}, false
+		}
+		return record.ID{Origin: s[:i], Seq: seq}, true
+	}
+	return record.ID{}, false
 }
