@@ -163,6 +163,25 @@ func (a *App) onSessionEstablished(peerID string, sess *transport.Session, peer 
 	})
 	a.emit(Event{Type: EventConnected, PeerID: peerID})
 	go a.readLoop(sess, peerID)
+	go a.greet(sess)
+}
+
+// greet starts the sync exchange.
+//
+// Each side sends its clock, works out what the other is missing, and asks
+// for it. Both sides do this, so the exchange converges whichever one
+// connected first.
+func (a *App) greet(sess *transport.Session) {
+	syncer := sync.New(a.store)
+	hello, err := syncer.Hello(a.ctx)
+	if err != nil {
+		return
+	}
+	payload, err := sync.Encode(hello)
+	if err != nil {
+		return
+	}
+	sess.Write(protocol.Frame{Type: protocol.TypeSyncHello, Payload: payload})
 }
 
 // handleInbound deals with a connection arriving from another node.

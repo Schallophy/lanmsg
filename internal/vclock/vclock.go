@@ -46,10 +46,11 @@ func (c Clock) Observe(origin string, seq uint64) {
 	c.Set(origin, seq)
 }
 
-// Missing lists the records that the other clock has and this one does not.
+// Missing returns the ranges that the other clock holds and this one does
+// not.
 //
 // The result is grouped by origin so that the caller can ask for whole
-// ranges. A range is inclusive: from lo to hi.
+// ranges.
 type Range struct {
 	// Origin is the node the records came from.
 	Origin string
