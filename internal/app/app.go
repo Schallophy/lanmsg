@@ -154,6 +154,10 @@ type App struct {
 	mu       sync.RWMutex
 	peers    map[string]*peerState
 	sessions map[string]*transport.Session
+	// outbox holds each session's outgoing queue. Records are sent one at a
+	// time per peer, so that a burst of images does not hold a copy of all
+	// of them in memory at once.
+	outbox map[string]*sender
 	// dialing holds the peers with a connection attempt in flight.
 	dialing map[string]bool
 	// pairing holds the peers with a pairing attempt in flight.
@@ -215,6 +219,7 @@ func New(opts Options) (*App, error) {
 		store:     opts.Store,
 		peers:     map[string]*peerState{},
 		sessions:  map[string]*transport.Session{},
+		outbox:    map[string]*sender{},
 		dialing:   map[string]bool{},
 		pending:   map[string]chan bool{},
 		ctx:       ctx,
@@ -283,6 +288,7 @@ func (a *App) ResolveApproval(peerID string, allow bool) {
 
 // Start brings the node online.
 func (a *App) Start(ctx context.Context) error {
+	tuneMemory()
 	a.ctx, a.cancel = context.WithCancel(ctx)
 	if err := a.loadIdentity(); err != nil {
 		return err

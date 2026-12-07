@@ -127,6 +127,7 @@ func (a *App) ForgetPeer(peerID string) error {
 		sess.Close()
 		delete(a.sessions, peerID)
 	}
+	delete(a.outbox, peerID)
 	delete(a.peers, peerID)
 	a.mu.Unlock()
 

@@ -10,11 +10,8 @@ import (
 	"time"
 
 	"lanmsg/internal/clip"
-	"lanmsg/internal/protocol"
 	"lanmsg/internal/record"
 	"lanmsg/internal/store"
-	"lanmsg/internal/sync"
-	"lanmsg/internal/transport"
 )
 
 // MaxTextSize is the largest text message that may be written.
@@ -163,52 +160,22 @@ func (a *App) pushToPeers(rec record.Record) {
 
 // pushToPeersExcept sends a record to every connected peer but one.
 //
-// A record that arrived on a session is not sent back down it: the sender
-// already has it.
+// Each peer has a queue that sends one record at a time. Handing the record
+// to the queue returns immediately, so writing a burst of images does not
+// hold them all in memory waiting for the network.
 func (a *App) pushToPeersExcept(rec record.Record, skipPeer string) {
 	a.mu.RLock()
-	sessions := make([]*transport.Session, 0, len(a.sessions))
-	for id, s := range a.sessions {
+	senders := make([]*sender, 0, len(a.outbox))
+	for id, s := range a.outbox {
 		if id == skipPeer {
 			continue
 		}
-		sessions = append(sessions, s)
+		senders = append(senders, s)
 	}
 	a.mu.RUnlock()
-	if len(sessions) == 0 {
-		return
-	}
 
-	msg := sync.Message{
-		Kind:    sync.KindRecords,
-		Records: []record.Record{rec},
-	}
-	if a.store != nil {
-		atts, err := a.store.Attachments(a.ctx, rec.ID)
-		if err == nil && len(atts) > 0 {
-			msg.Links = append(msg.Links, sync.Link{Record: rec.ID, Attachments: atts})
-			bytes := map[string][]byte{}
-			for _, att := range atts {
-				data, err := a.store.AttachmentBytes(a.ctx, att.Hash)
-				if err != nil {
-					continue
-				}
-				bytes[att.Hash] = data
-			}
-			if len(bytes) > 0 {
-				msg.Attachments = bytes
-			}
-		}
-	}
-
-	payload, err := sync.Encode(msg)
-	if err != nil {
-		return
-	}
-	for _, sess := range sessions {
-		go func(sess *transport.Session) {
-			sess.Write(protocol.Frame{Type: protocol.TypeRecord, Payload: payload})
-		}(sess)
+	for _, s := range senders {
+		s.enqueue(rec)
 	}
 }
 

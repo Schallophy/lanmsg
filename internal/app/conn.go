@@ -157,6 +157,7 @@ func (a *App) onSessionEstablished(peerID string, sess *transport.Session, peer 
 		old.Close()
 	}
 	a.sessions[peerID] = sess
+	a.outbox[peerID] = &sender{sess: sess, st: a.store, ctx: a.ctx}
 	if st, ok := a.peers[peerID]; ok {
 		st.view.Status = StatusConnected
 		st.view.Name = peer.Name
@@ -296,6 +297,7 @@ func (a *App) readLoop(sess *transport.Session, peerID string) {
 			current := a.sessions[peerID] == sess
 			if current {
 				delete(a.sessions, peerID)
+				delete(a.outbox, peerID)
 				if st, ok := a.peers[peerID]; ok {
 					st.view.Status = StatusOffline
 				}
