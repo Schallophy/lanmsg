@@ -116,7 +116,20 @@ func (s *Store) AttachmentBytes(ctx context.Context, hash string) ([]byte, error
 	return data, nil
 }
 
-// releaseAttachment drops the link between a record and an attachment.
+// CountAttachments reports how many distinct attachments are stored.
+//
+// The same bytes sent twice are one attachment, however many records refer
+// to it.
+func (s *Store) CountAttachments(ctx context.Context) (int, error) {
+	var n int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM attachments`).Scan(&n); err != nil {
+		return 0, fmt.Errorf("store: count attachments: %w", err)
+	}
+	return n, nil
+}
+
+// releaseAttachment is the hook a deletion calls once a record's links are
+// gone.
 //
 // The bytes stay on disk until nothing refers to them and the user collects
 // the orphans. That way the capacity view can report what a deletion left

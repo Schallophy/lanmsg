@@ -351,19 +351,6 @@ func (s *Store) DeleteRecord(ctx context.Context, id record.ID) error {
 	return nil
 }
 
-// RestoreRecord brings a deleted record's content back.
-//
-// The content is gone, so only the row comes back: the record shows as a
-// tombstone with no body.
-func (s *Store) RestoreRecord(ctx context.Context, id record.ID) error {
-	_, err := s.db.ExecContext(ctx,
-		`UPDATE records SET deleted = 0 WHERE origin = ? AND seq = ?`, id.Origin, int64(id.Seq))
-	if err != nil {
-		return fmt.Errorf("store: restore record: %w", err)
-	}
-	return nil
-}
-
 // IsDeleted reports whether a record's content was removed.
 func (s *Store) IsDeleted(ctx context.Context, id record.ID) (bool, error) {
 	var deleted int

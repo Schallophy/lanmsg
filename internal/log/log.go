@@ -109,7 +109,7 @@ func (s *Service) Write(ctx context.Context, kind record.Kind, body []byte, repl
 	if !kind.Valid() {
 		return record.Record{}, fmt.Errorf("%w: 未知的记录类型 %q", ErrBadRecord, kind)
 	}
-	if kind != record.KindDelete && kind != record.KindRestore && len(s.secret) > 0 {
+	if kind != record.KindDelete && len(s.secret) > 0 {
 		encrypted, err := s.encrypt(body)
 		if err != nil {
 			return record.Record{}, err
@@ -160,15 +160,6 @@ func (s *Service) WriteTombstone(ctx context.Context, target record.Target) (rec
 		return record.Record{}, err
 	}
 	if err := s.applyDelete(ctx, target); err != nil {
-		return record.Record{}, err
-	}
-	return r, nil
-}
-
-// WriteRestore undoes a tombstone.
-func (s *Service) WriteRestore(ctx context.Context, target record.Target) (record.Record, error) {
-	r, err := s.Write(ctx, record.KindRestore, record.EncodeTarget(target), nil, nil)
-	if err != nil {
 		return record.Record{}, err
 	}
 	return r, nil

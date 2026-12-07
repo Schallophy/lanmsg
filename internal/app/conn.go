@@ -364,7 +364,7 @@ func (a *App) viewOf(rec record.Record) (MessageView, error) {
 	}
 
 	body := rec.Body
-	if rec.Kind == record.KindDelete || rec.Kind == record.KindRestore {
+	if rec.Kind == record.KindDelete {
 		// A tombstone's body is a packed range, not text. Show the range it
 		// names, or nothing if it cannot be read.
 		if target, ok := rec.DeleteTarget(); ok {

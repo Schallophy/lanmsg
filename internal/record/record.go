@@ -32,14 +32,12 @@ const (
 	KindFile Kind = "file"
 	// KindDelete is a tombstone: it removes the record it names.
 	KindDelete Kind = "delete"
-	// KindRestore undoes a tombstone.
-	KindRestore Kind = "restore"
 )
 
 // Valid reports whether the kind is one this version understands.
 func (k Kind) Valid() bool {
 	switch k {
-	case KindText, KindImage, KindFile, KindDelete, KindRestore:
+	case KindText, KindImage, KindFile, KindDelete:
 		return true
 	}
 	return false
@@ -178,7 +176,7 @@ func (t Target) String() string {
 //
 // It returns false for a record that is not a tombstone.
 func (r Record) DeleteTarget() (Target, bool) {
-	if r.Kind != KindDelete && r.Kind != KindRestore {
+	if r.Kind != KindDelete {
 		return Target{}, false
 	}
 	var target Target

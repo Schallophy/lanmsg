@@ -136,23 +136,6 @@ func (a *App) DeleteRecord(id record.ID) error {
 	return nil
 }
 
-// RestoreRecord undoes a tombstone.
-func (a *App) RestoreRecord(id record.ID) error {
-	if a.log == nil {
-		return fmt.Errorf("app: 日志尚未就绪")
-	}
-	rec, err := a.log.WriteRestore(a.ctx, record.Target{
-		Origin: id.Origin,
-		From:   id.Seq,
-		To:     id.Seq,
-	})
-	if err != nil {
-		return err
-	}
-	a.afterWrite(rec)
-	return nil
-}
-
 // afterWrite tells the GUI about a record and pushes it to the peers.
 func (a *App) afterWrite(rec record.Record) {
 	if view, err := a.viewOf(rec); err == nil {

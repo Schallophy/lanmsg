@@ -170,3 +170,203 @@ func waitFor(t *testing.T, timeout time.Duration, cond func() bool) {
 	}
 	t.Fatal("the condition never held")
 }
+
+// TestALateNodeCatchesUpOnAttachments checks the path a node takes when it
+// joins a log that already has content.
+//
+// The record was written before the connection existed, so it cannot arrive
+// as a push: the newcomer has to ask for it, and the answer has to carry the
+// attachment bytes.
+func TestALateNodeCatchesUpOnAttachments(t *testing.T) {
+	ctx := context.Background()
+	sec, err := secret.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	alice, aliceStore := newNodeWithSecret(t, sec)
+	bob, bobStore := newNodeWithSecret(t, sec)
+
+	// Alice writes a file while nobody is connected.
+	content := []byte("the report, written before anyone was listening\n")
+	filePath := filepath.Join(t.TempDir(), "report.log")
+	if err := os.WriteFile(filePath, content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := alice.SendFile(filePath); err != nil {
+		t.Fatal(err)
+	}
+
+	// Now they meet.
+	connect(t, alice, bob, sec)
+
+	// Bob has to end up with the record and the bytes.
+	waitFor(t, 15*time.Second, func() bool {
+		records, err := bobStore.Records(ctx, 100)
+		if err != nil {
+			return false
+		}
+		for _, rec := range records {
+			if rec.Kind != record.KindFile || rec.ID.Origin != alice.id.NodeID {
+				continue
+			}
+			atts, err := bobStore.Attachments(ctx, rec.ID)
+			if err != nil || len(atts) != 1 {
+				return false
+			}
+			data, err := bobStore.AttachmentBytes(ctx, atts[0].Hash)
+			if err != nil {
+				return false
+			}
+			return string(data) == string(content)
+		}
+		return false
+	})
+
+	// Alice still has exactly what she wrote.
+	records, err := aliceStore.Records(ctx, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(records) != 1 {
+		t.Fatalf("alice has %d records, want 1", len(records))
+	}
+}
+
+// TestDeletingAnImageFreesItsBytesWhenAsked checks that a deletion can give
+// the disk space back.
+//
+// The bytes stay after a deletion so that the capacity view can report what
+// a deletion left behind; collecting the orphans is what actually frees
+// them.
+func TestDeletingAnImageFreesItsBytesWhenAsked(t *testing.T) {
+	sec, err := secret.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, _ := newNodeWithSecret(t, sec)
+
+	png := make([]byte, 64<<10)
+	for i := range png {
+		png[i] = byte(i)
+	}
+	imagePath := filepath.Join(t.TempDir(), "shot.png")
+	if err := os.WriteFile(imagePath, png, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.SendImage(imagePath); err != nil {
+		t.Fatal(err)
+	}
+
+	before, err := a.Capacity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before.AttachmentBytes < int64(len(png)) {
+		t.Fatalf("the image is not on disk: %d bytes", before.AttachmentBytes)
+	}
+
+	views, err := a.Records(10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.DeleteRecord(record.ID{Origin: views[0].Origin, Seq: 1}); err != nil {
+		t.Fatal(err)
+	}
+
+	// The bytes are still there, waiting to be collected.
+	after, err := a.Capacity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.OrphanBytes < int64(len(png)) {
+		t.Fatalf("the deletion left %d reclaimable bytes, want at least %d", after.OrphanBytes, len(png))
+	}
+
+	freed, bytes, err := a.CollectOrphans()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if freed != 1 || bytes < int64(len(png)) {
+		t.Fatalf("collected %d attachments, %d bytes", freed, bytes)
+	}
+
+	final, err := a.Capacity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if final.OrphanBytes != 0 {
+		t.Errorf("%d bytes are still reclaimable", final.OrphanBytes)
+	}
+	if final.AttachmentBytes >= before.AttachmentBytes {
+		t.Errorf("the bytes did not go: %d before, %d after", before.AttachmentBytes, final.AttachmentBytes)
+	}
+}
+
+// TestAnAttachmentSharedByTwoRecordsSurvivesOneDeletion checks that the same
+// image sent twice takes one copy, and that deleting one message does not
+// take the bytes out from under the other.
+func TestAnAttachmentSharedByTwoRecordsSurvivesOneDeletion(t *testing.T) {
+	sec, err := secret.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, st := newNodeWithSecret(t, sec)
+
+	png := []byte("\x89PNG\r\n\x1a\n the very same picture")
+	imagePath := filepath.Join(t.TempDir(), "shot.png")
+	if err := os.WriteFile(imagePath, png, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.SendImage(imagePath); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.SendImage(imagePath); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx := context.Background()
+	records, err := st.Records(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(records) != 2 {
+		t.Fatalf("%d records", len(records))
+	}
+
+	// One copy of the bytes.
+	capacity, err := a.Capacity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if capacity.Attachments != 1 {
+		t.Errorf("%d attachments stored, want 1", capacity.Attachments)
+	}
+
+	// Deleting the first record leaves the second whole.
+	if err := a.DeleteRecord(record.ID{Origin: records[0].ID.Origin, Seq: 1}); err != nil {
+		t.Fatal(err)
+	}
+	atts, err := st.Attachments(ctx, record.ID{Origin: records[0].ID.Origin, Seq: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(atts) != 1 {
+		t.Fatalf("the second record lost its attachment")
+	}
+	data, err := st.AttachmentBytes(ctx, atts[0].Hash)
+	if err != nil {
+		t.Fatalf("the bytes went with the first deletion: %v", err)
+	}
+	if string(data) != string(png) {
+		t.Error("the bytes changed")
+	}
+
+	// Collecting now must not free them.
+	if _, _, err := a.CollectOrphans(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.AttachmentBytes(ctx, atts[0].Hash); err != nil {
+		t.Fatalf("collecting took a live attachment: %v", err)
+	}
+}

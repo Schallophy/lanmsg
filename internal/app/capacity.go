@@ -1,12 +1,9 @@
 package app
 
 import (
-	"context"
 	"fmt"
 	"os"
 	"path/filepath"
-
-	"lanmsg/internal/store"
 )
 
 // Capacity is what the log costs on disk.
@@ -62,7 +59,7 @@ func (a *App) Capacity() (*Capacity, error) {
 	}
 	out.Records = len(records)
 	for _, rec := range records {
-		if rec.Kind == "delete" || rec.Kind == "restore" {
+		if rec.Kind == "delete" {
 			out.Tombstones++
 		}
 	}
@@ -76,14 +73,11 @@ func (a *App) Capacity() (*Capacity, error) {
 	for _, o := range orphans {
 		out.OrphanBytes += o.Size
 	}
-	out.Attachments = out.Orphans
-	for _, rec := range records {
-		atts, err := a.store.Attachments(ctx, rec.ID)
-		if err != nil {
-			continue
-		}
-		out.Attachments += len(atts)
+	count, err := a.store.CountAttachments(ctx)
+	if err != nil {
+		return nil, err
 	}
+	out.Attachments = count
 
 	out.TotalBytes = out.RecordBytes + out.AttachmentBytes
 	return out, nil
@@ -99,22 +93,3 @@ func (a *App) CollectOrphans() (int, int64, error) {
 	}
 	return count, freed, nil
 }
-
-// attachmentCount is a helper for the capacity view.
-func (a *App) attachmentCount(ctx context.Context) int {
-	records, err := a.store.Records(ctx, 100000)
-	if err != nil {
-		return 0
-	}
-	n := 0
-	for _, rec := range records {
-		atts, err := a.store.Attachments(ctx, rec.ID)
-		if err != nil {
-			continue
-		}
-		n += len(atts)
-	}
-	return n
-}
-
-var _ = store.ErrNotFound

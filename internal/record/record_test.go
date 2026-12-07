@@ -101,7 +101,7 @@ func TestSignatureRoundTrip(t *testing.T) {
 }
 
 func TestKindValidation(t *testing.T) {
-	for _, k := range []Kind{KindText, KindImage, KindFile, KindDelete, KindRestore} {
+	for _, k := range []Kind{KindText, KindImage, KindFile, KindDelete} {
 		if !k.Valid() {
 			t.Errorf("%s should be valid", k)
 		}
