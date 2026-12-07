@@ -393,8 +393,12 @@ function renderCapacity() {
     ["记录", `${c.records} 条 · ${formatSize(c.recordBytes)}`],
     ["附件", `${c.attachments} 个 · ${formatSize(c.attachmentBytes)}`],
     ["墓碑", `${c.tombstones} 条 · ${formatSize(c.tombstoneBytes)}`],
-    ["可回收", `${c.orphans} 个 · ${formatSize(c.orphanBytes)}`],
   ];
+  // Leftovers only appear when a deletion could not free its bytes, so the
+  // row is not worth showing when there are none.
+  if (c.orphans > 0) {
+    rows.push(["可回收", `${c.orphans} 个 · ${formatSize(c.orphanBytes)}`]);
+  }
   for (const [label, value] of rows) {
     const row = document.createElement("div");
     row.className = "capacity-row";
@@ -407,7 +411,7 @@ function renderCapacity() {
     el.capacity.appendChild(row);
   }
 
-  if (c.orphanBytes > 0) {
+  if (c.orphans > 0) {
     const btn = document.createElement("button");
     btn.className = "tool-btn";
     btn.textContent = "清理可回收附件";
@@ -441,6 +445,8 @@ async function copyText(text) {
 async function deleteRecord(id) {
   try {
     await api.deleteRecord(id);
+    await refreshRecords();
+    await refreshCapacity();
     toast("已删除");
   } catch (err) {
     toast(errorText(err), "error");

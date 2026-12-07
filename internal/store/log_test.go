@@ -172,29 +172,24 @@ func TestAttachmentIsFreedWhenNothingRefersToIt(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Now it is an orphan.
+	// The bytes go with the record: nothing else refers to them, so a
+	// deletion gives the space back straight away.
 	orphans, err := s.OrphanedAttachments(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(orphans) != 1 {
-		t.Fatalf("orphans = %d, want 1", len(orphans))
-	}
-
-	count, freed, err := s.CollectOrphans(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if count != 1 || freed != int64(len(data)) {
-		t.Fatalf("collected %d, freed %d", count, freed)
-	}
-
-	orphans, err = s.OrphanedAttachments(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
 	if len(orphans) != 0 {
-		t.Fatalf("orphans = %d, want 0", len(orphans))
+		t.Fatalf("orphans = %d, want 0: the bytes should already be gone", len(orphans))
+	}
+	n, err := s.CountAttachments(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Fatalf("%d attachments remain", n)
+	}
+	if _, err := s.AttachmentBytes(ctx, att.Hash); err == nil {
+		t.Error("the attachment bytes are still readable")
 	}
 }
 

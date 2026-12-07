@@ -301,8 +301,9 @@ ORDER BY seq ASC`, origin, int64(from), int64(to))
 // DeleteRecord removes a record's content but keeps its row, so that the
 // log still shows that something was there.
 //
-// The record's attachments are released: their reference count drops, and the
-// bytes go once nothing refers to them.
+// The record's attachments are freed as well: an attachment that no other
+// record still refers to loses its bytes here, so that a deletion gives the
+// disk space back rather than leaving it to a later cleanup.
 func (s *Store) DeleteRecord(ctx context.Context, id record.ID) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -338,15 +339,41 @@ func (s *Store) DeleteRecord(ctx context.Context, id record.ID) error {
 		id.Origin, int64(id.Seq)); err != nil {
 		return fmt.Errorf("store: release attachments: %w", err)
 	}
+
+	// Free the bytes of any attachment that is now unreferenced.
+	var dropPaths []string
+	for _, h := range hashes {
+		var refs int
+		if err := tx.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM record_attachments WHERE hash = ?`, h).Scan(&refs); err != nil {
+			return fmt.Errorf("store: count references: %w", err)
+		}
+		if refs > 0 {
+			// Another record still holds these bytes.
+			continue
+		}
+		var path string
+		if err := tx.QueryRowContext(ctx,
+			`SELECT path FROM attachments WHERE hash = ?`, h).Scan(&path); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("store: attachment path: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM attachments WHERE hash = ?`, h); err != nil {
+			return fmt.Errorf("store: drop attachment: %w", err)
+		}
+		if path != "" {
+			dropPaths = append(dropPaths, path)
+		}
+	}
+
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("store: commit: %w", err)
 	}
 
-	// The bytes are only freed once nothing refers to them.
-	for _, h := range hashes {
-		if err := s.releaseAttachment(ctx, h); err != nil {
-			return err
-		}
+	// The rows are gone; now the files. Removing them before the commit
+	// would lose the bytes if the commit failed, so a stray file is the
+	// safer of the two failures.
+	for _, path := range dropPaths {
+		os.Remove(path)
 	}
 	return nil
 }

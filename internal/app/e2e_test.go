@@ -274,32 +274,19 @@ func TestDeletingAnImageFreesItsBytesWhenAsked(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// The bytes are still there, waiting to be collected.
+	// The bytes go with the deletion: no second step, no leftover.
 	after, err := a.Capacity()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if after.OrphanBytes < int64(len(png)) {
-		t.Fatalf("the deletion left %d reclaimable bytes, want at least %d", after.OrphanBytes, len(png))
+	if after.OrphanBytes != 0 {
+		t.Errorf("%d bytes were left behind", after.OrphanBytes)
 	}
-
-	freed, bytes, err := a.CollectOrphans()
-	if err != nil {
-		t.Fatal(err)
+	if after.AttachmentBytes >= before.AttachmentBytes {
+		t.Errorf("the bytes did not go: %d before, %d after", before.AttachmentBytes, after.AttachmentBytes)
 	}
-	if freed != 1 || bytes < int64(len(png)) {
-		t.Fatalf("collected %d attachments, %d bytes", freed, bytes)
-	}
-
-	final, err := a.Capacity()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if final.OrphanBytes != 0 {
-		t.Errorf("%d bytes are still reclaimable", final.OrphanBytes)
-	}
-	if final.AttachmentBytes >= before.AttachmentBytes {
-		t.Errorf("the bytes did not go: %d before, %d after", before.AttachmentBytes, final.AttachmentBytes)
+	if after.Attachments != 0 {
+		t.Errorf("%d attachments remain", after.Attachments)
 	}
 }
 

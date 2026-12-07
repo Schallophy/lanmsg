@@ -128,19 +128,6 @@ func (s *Store) CountAttachments(ctx context.Context) (int, error) {
 	return n, nil
 }
 
-// releaseAttachment is the hook a deletion calls once a record's links are
-// gone.
-//
-// The bytes stay on disk until nothing refers to them and the user collects
-// the orphans. That way the capacity view can report what a deletion left
-// behind, and the user decides when to give the space back.
-func (s *Store) releaseAttachment(ctx context.Context, hash string) error {
-	// The link row is removed by the caller. Nothing else to do here: the
-	// attachment row stays so that the orphan can be reported and freed
-	// later.
-	return nil
-}
-
 // OrphanedAttachments returns the attachments that no live record refers to.
 //
 // They are the bytes left behind by a deletion, and can be freed with
