@@ -52,6 +52,7 @@ const el = {
   inviteOut: document.getElementById("invite-out"),
   inviteIn: document.getElementById("invite-in"),
   fingerprintText: document.getElementById("fingerprint-text"),
+  versionText: document.getElementById("version-text"),
   filePicker: document.getElementById("file-picker"),
   manualAddr: document.getElementById("manual-addr"),
 };
@@ -438,6 +439,7 @@ function renderStatus() {
   el.fingerprintText.textContent = s.publicFingerprint
     ? `本机指纹 ${s.publicFingerprint}`
     : "";
+  el.versionText.textContent = s.version ? `版本 ${s.version}` : "";
   if (!el.nameInput.value) el.nameInput.value = s.nodeName || "";
 }
 

@@ -104,6 +104,13 @@ jobs:
           if [ "$GOOS" = "windows" ]; then
             ldflags="$ldflags -H windowsgui"
           fi
+          # A tag names the release; a plain push is a development build.
+          version="dev"
+          case "$GITHUB_REF" in
+            refs/tags/v*) version="${GITHUB_REF#refs/tags/}" ;;
+          esac
+          ldflags="$ldflags -X lanmsg/internal/buildinfo.Version=$version"
+          ldflags="$ldflags -X lanmsg/internal/buildinfo.Commit=$GITHUB_SHA"
           go build -tags purego -trimpath -ldflags "$ldflags" \
             -o "dist/$NAME" ./cmd/lanmsg
 

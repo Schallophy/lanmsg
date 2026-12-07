@@ -6,6 +6,7 @@ import (
 	"sync"
 
 	"lanmsg/internal/app"
+	"lanmsg/internal/buildinfo"
 	"lanmsg/internal/record"
 )
 
@@ -85,6 +86,7 @@ type Status struct {
 	RecordCount     int    `json:"recordCount"`
 	PeerCount       int    `json:"peerCount"`
 	AttachmentBytes int64  `json:"attachmentBytes"`
+	Version         string `json:"version"`
 }
 
 // Status returns the current status summary.
@@ -103,6 +105,7 @@ func (s *Service) Status() Status {
 		InviteCode:   a.InviteCode(),
 		AutoCopy:     a.AutoCopyEnabled(),
 		Port:         a.Port(),
+		Version:      buildinfo.String(),
 	}
 	if peers := a.Peers(); peers != nil {
 		st.PeerCount = len(peers)
