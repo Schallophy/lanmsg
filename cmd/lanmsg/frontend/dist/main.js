@@ -72,6 +72,7 @@ const api = {
   generateInvite: () => Call.ByName(`${SVC}.GenerateInvite`),
   setInvite: (code) => Call.ByName(`${SVC}.SetInvite`, code),
   setTheme: (theme) => Call.ByName(`${SVC}.SetTheme`, theme),
+  pairWith: (peerId) => Call.ByName(`${SVC}.PairWith`, peerId),
   capacity: () => Call.ByName(`${SVC}.Capacity`),
   collectOrphans: () => Call.ByName(`${SVC}.CollectOrphans`),
   approvePeer: (peerId, allow) =>
@@ -202,11 +203,29 @@ function renderPeers() {
     row.appendChild(dot);
     row.appendChild(name);
     row.onclick = () => {
+      // A pairable node is not something to filter by: picking it asks it
+      // for its secret.
+      if (peer.status === "pairable") {
+        pairWith(peer);
+        return;
+      }
       state.activePeerId = peer.id;
       renderPeers();
       renderMessages();
     };
     el.peerList.appendChild(row);
+  }
+}
+
+async function pairWith(peer) {
+  try {
+    toast(`正在与 ${peer.name || peer.id} 配对…`);
+    await api.pairWith(peer.id);
+    await refreshStatus();
+    await refreshPeers();
+    toast("已配对，正在连接");
+  } catch (err) {
+    toast(errorText(err), "error");
   }
 }
 
@@ -366,7 +385,7 @@ function renderStatus() {
 
   if (!s.hasSecret) {
     el.statusDot.className = "status-dot warn";
-    el.statusText.textContent = "未设置共享密钥";
+    el.statusText.textContent = "点一个节点配对";
   } else {
     el.statusDot.className = "status-dot ok";
     el.statusText.textContent = `密钥 ${s.fingerprint} · 端口 ${s.port}`;

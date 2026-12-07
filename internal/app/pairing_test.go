@@ -1,0 +1,160 @@
+package app
+
+import (
+	"context"
+	"net"
+	"testing"
+	"time"
+
+	"lanmsg/internal/identity"
+	"lanmsg/internal/log"
+	"lanmsg/internal/record"
+	"lanmsg/internal/secret"
+	"lanmsg/internal/store"
+	"lanmsg/internal/transport"
+)
+
+// newNodeWithoutSecret creates a node that has not paired with anyone yet.
+func newNodeWithoutSecret(t *testing.T) (*App, *store.Store) {
+	t.Helper()
+	st, err := store.OpenAt(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+
+	id, err := identity.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := New(Options{Store: st})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.id = id
+	a.log, err = log.New(log.Options{Store: st, Identity: id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { a.Close() })
+	return a, st
+}
+
+// TestPairingJoinsTheLog runs the whole path a fresh node takes: it has no
+// secret, it pairs with a node that has one, and it then holds the log.
+func TestPairingJoinsTheLog(t *testing.T) {
+	ctx := context.Background()
+	sec, err := secret.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Alice has a secret and has written something.
+	alice, _ := newNodeWithSecret(t, sec)
+	if err := alice.SendText("the log so far", nil); err != nil {
+		t.Fatal(err)
+	}
+
+	// Bob has nothing.
+	bob, bobStore := newNodeWithoutSecret(t)
+
+	// Bob dials Alice with no proof; Alice offers her invite.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	addr := ln.Addr().String()
+
+	alice.SetApprovalHandler(func(view PeerView) ApprovalDecision {
+		return ApprovalAllow
+	})
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go alice.handleInbound(conn)
+		}
+	}()
+	waitForPort(t, addr)
+
+	code, _, err := transport.DialPairing(ctx, addr, transport.HandshakeInfo{
+		NodeID: bob.nodeID(),
+		Name:   "NodeB",
+	}, nil)
+	if err != nil {
+		t.Fatalf("pair: %v", err)
+	}
+	if code == "" {
+		t.Fatal("no invite code came back")
+	}
+
+	// Adopting the invite must give Bob the secret and let him connect.
+	if err := bob.SetInviteCode(code); err != nil {
+		t.Fatalf("adopt invite: %v", err)
+	}
+	if !bob.HasSecret() {
+		t.Fatal("bob still has no secret")
+	}
+	if bob.Fingerprint() != alice.Fingerprint() {
+		t.Fatalf("fingerprints differ: %s vs %s", bob.Fingerprint(), alice.Fingerprint())
+	}
+
+	connect(t, alice, bob, sec)
+	waitFor(t, 15*time.Second, func() bool {
+		records, err := bobStore.Records(ctx, 100)
+		if err != nil {
+			return false
+		}
+		for _, rec := range records {
+			if rec.Kind == record.KindText && rec.ID.Origin == alice.id.NodeID {
+				return true
+			}
+		}
+		return false
+	})
+}
+
+// TestAKeyMismatchIsNotAPairingRequest checks that a node which holds the
+// wrong secret is not quietly given a new one.
+//
+// The difference matters: a wrong secret is a mistake or an attacker, and
+// handing out the invite would paper over it.
+func TestAKeyMismatchIsNotAPairingRequest(t *testing.T) {
+	ctx := context.Background()
+	aliceSecret, _ := secret.New()
+	otherSecret, _ := secret.New()
+
+	alice, _ := newNodeWithSecret(t, aliceSecret)
+	alice.SetApprovalHandler(func(view PeerView) ApprovalDecision {
+		return ApprovalAllow
+	})
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	addr := ln.Addr().String()
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go alice.handleInbound(conn)
+		}
+	}()
+	waitForPort(t, addr)
+
+	// A node that holds a different secret dials normally.
+	_, _, err = transport.Dial(ctx, addr, otherSecret, transport.HandshakeInfo{NodeID: "intruder"}, nil)
+	if err == nil {
+		t.Fatal("a node with the wrong secret was let in")
+	}
+	if statusForError(err) != StatusKeyMismatch {
+		t.Fatalf("the failure was not reported as a key mismatch: %v", err)
+	}
+}

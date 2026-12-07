@@ -162,3 +162,14 @@ function extractConst(name) {
 }
 
 console.log("frontend tests passed");
+
+// --- pairing ---
+
+{
+  // A node with no secret asks a discovered node for its invite code.
+  assert.match(source, /PairWith/);
+  assert.match(source, /pairWith: \(peerId\)/);
+  assert.match(source, /peer\.status === "pairable"/);
+  assert.match(css, /\.peer-dot\.pairable/);
+  assert.match(source, /点一个节点配对/);
+}

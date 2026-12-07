@@ -234,11 +234,18 @@ func (a *App) Records(limit int) ([]MessageView, error) {
 
 // Peers returns the GUI view of every known peer.
 func (a *App) Peers() []PeerView {
+	hasSecret := a.HasSecret()
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 	out := make([]PeerView, 0, len(a.peers))
 	for _, st := range a.peers {
-		out = append(out, st.view)
+		view := st.view
+		// Whether a node can be paired with depends on this node having no
+		// secret, which can change after the view was recorded.
+		if !hasSecret && view.Fingerprint != "" && view.Status == StatusOffline {
+			view.Status = StatusPairable
+		}
+		out = append(out, view)
 	}
 	return out
 }

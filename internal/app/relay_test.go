@@ -35,7 +35,7 @@ func connect(t *testing.T, left, right *App, sec *secret.Secret) {
 			}
 			go func(conn net.Conn) {
 				sess, _, err := transport.Accept(conn, sec, transport.HandshakeInfo{NodeID: left.id.NodeID},
-					func(transport.HandshakeInfo) (bool, <-chan bool, string) { return true, nil, "" })
+					func(transport.HandshakeInfo) (bool, <-chan bool, string) { return true, nil, "" }, nil)
 				if err != nil {
 					return
 				}

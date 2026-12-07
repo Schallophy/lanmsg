@@ -64,6 +64,9 @@ const (
 	StatusConnected   PeerStatus = "connected"
 	StatusDenied      PeerStatus = "denied"
 	StatusKeyMismatch PeerStatus = "key-mismatch"
+	// StatusPairable means this node has no secret and the peer does, so the
+	// peer can hand one over.
+	StatusPairable PeerStatus = "pairable"
 )
 
 // PeerView is the GUI-facing view of a peer.
@@ -153,6 +156,8 @@ type App struct {
 	sessions map[string]*transport.Session
 	// dialing holds the peers with a connection attempt in flight.
 	dialing map[string]bool
+	// pairing holds the peers with a pairing attempt in flight.
+	pairing map[string]bool
 	// secret is the shared secret. It may be nil before pairing.
 	secret *secret.Secret
 	// port is the TCP port in use.
@@ -540,12 +545,18 @@ func (a *App) onPeerDiscovered(p discovery.Peer) {
 		a.peers[p.ID] = state
 	}
 	state.address = p.Address()
+	status := StatusOffline
+	// A node with no secret cannot connect to anyone; the one thing it can
+	// do is ask a node that has one to hand it over.
+	if !a.HasSecret() && p.Fingerprint != "" {
+		status = StatusPairable
+	}
 	state.view = PeerView{
 		ID:          p.ID,
 		Name:        p.Name,
 		Platform:    p.Platform,
 		Fingerprint: p.Fingerprint,
-		Status:      StatusOffline,
+		Status:      status,
 		Address:     p.Address(),
 		LastSeen:    time.Now().UnixMilli(),
 	}

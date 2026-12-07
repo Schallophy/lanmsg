@@ -34,7 +34,7 @@ func TestSessionsUseDistinctKeys(t *testing.T) {
 			}
 			sess, _, err := Accept(conn, sec, HandshakeInfo{}, func(HandshakeInfo) (bool, <-chan bool, string) {
 				return true, nil, ""
-			})
+			}, nil)
 			if err != nil {
 				return
 			}

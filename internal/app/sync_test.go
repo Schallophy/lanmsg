@@ -47,7 +47,7 @@ func TestTwoNodesSyncOverARealConnection(t *testing.T) {
 			}
 			go func(conn net.Conn) {
 				sess, _, err := transport.Accept(conn, sec, transport.HandshakeInfo{NodeID: alice.id.NodeID},
-					func(transport.HandshakeInfo) (bool, <-chan bool, string) { return true, nil, "" })
+					func(transport.HandshakeInfo) (bool, <-chan bool, string) { return true, nil, "" }, nil)
 				if err != nil {
 					return
 				}

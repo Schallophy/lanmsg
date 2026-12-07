@@ -285,6 +285,13 @@ body {
   background: var(--danger);
 }
 
+/* A node that can hand over its secret: a hollow ring says "you can join
+   this one", without promising a connection. */
+.peer-dot.pairable {
+  background: transparent;
+  border: 1.5px solid var(--accent);
+}
+
 /* ---------- capacity ---------- */
 
 .capacity {

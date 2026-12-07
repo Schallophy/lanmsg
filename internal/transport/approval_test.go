@@ -38,7 +38,7 @@ func TestApprovalPendingThenAllowed(t *testing.T) {
 		sess, _, err := Accept(conn, sec, HandshakeInfo{NodeID: "server"}, func(HandshakeInfo) (bool, <-chan bool, string) {
 			pendingSeen <- struct{}{}
 			return false, decision, ""
-		})
+		}, nil)
 		if err != nil {
 			return
 		}
@@ -127,7 +127,7 @@ func TestApprovalPendingThenDenied(t *testing.T) {
 		}
 		Accept(conn, sec, HandshakeInfo{NodeID: "server"}, func(HandshakeInfo) (bool, <-chan bool, string) {
 			return false, decision, ""
-		})
+		}, nil)
 	}()
 
 	result := make(chan error, 1)

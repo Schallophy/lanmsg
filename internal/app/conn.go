@@ -31,15 +31,16 @@ func (a *App) connectLoop() {
 }
 
 // tryConnectPeers attempts one connection to each known peer.
+//
+// A node without a secret cannot connect at all; it pairs with a node that
+// has one, which is the only way it can join the log.
 func (a *App) tryConnectPeers() {
 	a.mu.RLock()
-	if a.secret == nil {
-		a.mu.RUnlock()
-		return
-	}
+	hasSecret := a.secret != nil
 	type candidate struct {
-		id   string
-		addr string
+		id          string
+		addr        string
+		fingerprint string
 	}
 	var candidates []candidate
 	for id, st := range a.peers {
@@ -49,12 +50,30 @@ func (a *App) tryConnectPeers() {
 		if st.address == "" {
 			continue
 		}
-		candidates = append(candidates, candidate{id: id, addr: st.address})
+		candidates = append(candidates, candidate{
+			id:          id,
+			addr:        st.address,
+			fingerprint: st.view.Fingerprint,
+		})
 	}
 	a.mu.RUnlock()
 
 	for _, c := range candidates {
-		go a.connectTo(c.id, c.addr)
+		if hasSecret {
+			// A peer that advertises no fingerprint has no secret yet. It
+			// cannot accept a session, and it cannot ask without knowing
+			// where to ask; it will find us and ask on its own. Nothing to
+			// do here.
+			if c.fingerprint == "" {
+				continue
+			}
+			go a.connectTo(c.id, c.addr)
+			continue
+		}
+		// This node has no secret. Ask a peer that has one for its invite.
+		if c.fingerprint != "" {
+			go a.pairWith(c.id, c.addr)
+		}
 	}
 }
 
@@ -120,10 +139,9 @@ func statusForError(err error) PeerStatus {
 	switch {
 	case errors.Is(err, transport.ErrPending):
 		return StatusPending
+	case errors.Is(err, transport.ErrKeyMismatch):
+		return StatusKeyMismatch
 	case errors.Is(err, transport.ErrHandshakeFailed):
-		if strings.Contains(err.Error(), "密钥不匹配") {
-			return StatusKeyMismatch
-		}
 		return StatusDenied
 	default:
 		return StatusOffline
@@ -190,6 +208,8 @@ func (a *App) handleInbound(conn net.Conn) {
 	sec := a.secret
 	a.mu.RUnlock()
 	if sec == nil {
+		// This node has no secret, so it cannot accept anyone: it is the one
+		// that has to ask for one.
 		conn.Close()
 		return
 	}
@@ -237,11 +257,26 @@ func (a *App) handleInbound(conn net.Conn) {
 		return false, result, ""
 	}
 
+	// A peer without the secret may ask for it, but only if this node is
+	// willing to hand it out. The invite code travels in the clear in that
+	// case; there is nothing to encrypt it with yet.
+	pairing := &transport.PairingOffer{
+		Invite: a.InviteCode(),
+		Allow:  approve,
+	}
+
 	sess, peer, err := transport.Accept(conn, sec, transport.HandshakeInfo{
-		NodeID:   a.nodeID(),
-		Name:     a.name,
-		Platform: hostPlatform(),
-	}, approve)
+		NodeID:    a.nodeID(),
+		Name:      a.name,
+		Platform:  hostPlatform(),
+		HasSecret: true,
+	}, approve, pairing)
+	if errors.Is(err, transport.ErrPaired) {
+		// The peer adopted the invite; it will reconnect with it.
+		conn.Close()
+		a.emit(Event{Type: EventPeer, PeerID: peer.NodeID})
+		return
+	}
 	if err != nil {
 		conn.Close()
 		return

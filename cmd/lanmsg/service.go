@@ -291,6 +291,18 @@ func (s *Service) SetInvite(code string) error {
 	return a.SetInviteCode(code)
 }
 
+// PairWith asks a discovered node to hand over its invite code.
+//
+// It is what a node with no secret uses to join the log: it cannot connect,
+// but it can ask.
+func (s *Service) PairWith(peerID string) error {
+	a := s.app
+	if a == nil {
+		return fmt.Errorf("应用尚未就绪")
+	}
+	return a.PairWith(peerID)
+}
+
 // SetTheme records the theme the user picked and returns the colour the
 // native window should be painted with.
 func (s *Service) SetTheme(theme string) (string, error) {
