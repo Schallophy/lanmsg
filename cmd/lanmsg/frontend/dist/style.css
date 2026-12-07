@@ -724,3 +724,11 @@ body {
   gap: 8px;
   margin-top: 6px;
 }
+
+/* The log is fetched with a limit; this says so instead of hiding it. */
+.log-note {
+  padding: 4px 10px 8px;
+  font-size: 11px;
+  color: var(--text-dim);
+  font-family: var(--mono);
+}

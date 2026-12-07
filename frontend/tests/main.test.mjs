@@ -173,3 +173,18 @@ console.log("frontend tests passed");
   assert.match(css, /\.peer-dot\.pairable/);
   assert.match(source, /点一个节点配对/);
 }
+
+// --- a long log says it is cut off, and reading is not interrupted ---
+
+{
+  // The window asks for a bounded number of records and says so when it
+  // hits the bound.
+  assert.match(source, /const RECORD_LIMIT = \d+;/);
+  assert.match(source, /只显示最近 \$\{RECORD_LIMIT\} 条/);
+  assert.match(css, /\.log-note/);
+
+  // A new record must not drag the reader to the bottom while they are
+  // reading history.
+  assert.match(source, /nearBottom/);
+  assert.match(source, /if \(nearBottom\) \{/);
+}

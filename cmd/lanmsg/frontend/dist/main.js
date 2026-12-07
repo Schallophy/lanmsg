@@ -15,6 +15,10 @@ const SVC = "main.Service";
 // THEME_KEY holds the theme the user picked: "system", "light" or "dark".
 const THEME_KEY = "lanmsg.theme";
 
+// RECORD_LIMIT is how many records the window asks for. The log keeps
+// everything; this only bounds what is drawn.
+const RECORD_LIMIT = 1000;
+
 const state = {
   peers: [],
   records: [],
@@ -266,6 +270,11 @@ function visibleRecords() {
 }
 
 function renderMessages() {
+  // Remember where the reader was, so that a record arriving does not throw
+  // them back to the bottom while they are reading history.
+  const nearBottom =
+    el.messages.scrollHeight - el.messages.scrollTop - el.messages.clientHeight < 40;
+
   el.messages.innerHTML = "";
   const records = visibleRecords();
 
@@ -277,10 +286,21 @@ function renderMessages() {
     return;
   }
 
+  // The log is fetched with a limit, so say so rather than quietly hiding
+  // the beginning.
+  if (state.records.length >= RECORD_LIMIT) {
+    const note = document.createElement("div");
+    note.className = "log-note";
+    note.textContent = `只显示最近 ${RECORD_LIMIT} 条`;
+    el.messages.appendChild(note);
+  }
+
   for (const rec of records) {
     el.messages.appendChild(renderRecord(rec));
   }
-  el.messages.scrollTop = el.messages.scrollHeight;
+  if (nearBottom) {
+    el.messages.scrollTop = el.messages.scrollHeight;
+  }
 }
 
 function renderRecord(rec) {
@@ -568,7 +588,7 @@ async function refreshPeers() {
 
 async function refreshRecords() {
   try {
-    state.records = (await api.records(1000)) || [];
+    state.records = (await api.records(RECORD_LIMIT)) || [];
   } catch (err) {
     return;
   }
