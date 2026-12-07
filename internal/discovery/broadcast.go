@@ -1,15 +1,11 @@
 package discovery
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net"
 	"sync"
-	"syscall"
 	"time"
-
-	"golang.org/x/sys/unix"
 )
 
 // BroadcastPort is the UDP port the broadcast discovery listens on.
@@ -65,20 +61,8 @@ type broadcaster struct {
 // newBroadcaster opens the broadcast socket and starts announcing.
 func newBroadcaster(me broadcastMessage, onChange func(Peer, bool)) (*broadcaster, error) {
 	// Two nodes on one machine, and any other process listening for
-	// announcements, must be able to share the port. Without SO_REUSEPORT
-	// the second one fails to bind.
-	lc := net.ListenConfig{
-		Control: func(network, address string, c syscall.RawConn) error {
-			var serr error
-			if err := c.Control(func(fd uintptr) {
-				serr = unix.SetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_REUSEPORT, 1)
-			}); err != nil {
-				return err
-			}
-			return serr
-		},
-	}
-	pc, err := lc.ListenPacket(context.Background(), "udp4", fmt.Sprintf(":%d", BroadcastPort))
+	// announcements, must be able to share the port.
+	pc, err := listenSharedUDP(BroadcastPort)
 	if err != nil {
 		return nil, fmt.Errorf("discovery: broadcast listen: %w", err)
 	}
