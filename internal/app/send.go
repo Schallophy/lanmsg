@@ -124,6 +124,15 @@ func (a *App) DeleteRecord(id record.ID) error {
 	if id.Origin != a.nodeID() {
 		return fmt.Errorf("app: 只能删除自己写的记录")
 	}
+	// A second delete of the same record would only add a tombstone that
+	// says what the first one already said.
+	deleted, err := a.store.IsDeleted(a.ctx, id)
+	if err != nil {
+		return err
+	}
+	if deleted {
+		return nil
+	}
 	tomb, err := a.log.WriteTombstone(a.ctx, record.Target{
 		Origin: id.Origin,
 		From:   id.Seq,

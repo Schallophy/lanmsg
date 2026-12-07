@@ -39,3 +39,32 @@ func TestADeletedRecordSaysSoAndKeepsNoBody(t *testing.T) {
 		t.Errorf("the tombstone names %q, want %q", views[1].Body, views[0].ID)
 	}
 }
+
+// A second delete of the same record adds nothing: one tombstone already
+// says the record is gone.
+func TestDeletingTwiceLeavesOneTombstone(t *testing.T) {
+	sec, _ := secret.New()
+	a, _ := newNodeWithSecret(t, sec)
+
+	if err := a.SendText("one", nil); err != nil {
+		t.Fatal(err)
+	}
+	id := record.ID{Origin: a.nodeID(), Seq: 1}
+	if err := a.DeleteRecord(id); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.DeleteRecord(id); err != nil {
+		t.Fatal(err)
+	}
+
+	c, err := a.Capacity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Tombstones != 1 {
+		t.Errorf("%d tombstones, want 1", c.Tombstones)
+	}
+	if c.Records != 2 {
+		t.Errorf("%d records, want 2", c.Records)
+	}
+}

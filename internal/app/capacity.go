@@ -23,6 +23,8 @@ type Capacity struct {
 	Records int `json:"records"`
 	// Tombstones is how many of them are tombstones.
 	Tombstones int `json:"tombstones"`
+	// TombstoneBytes is what the tombstones take up: their rows and bodies.
+	TombstoneBytes int64 `json:"tombstoneBytes"`
 	// Attachments is how many attachments are stored.
 	Attachments int `json:"attachments"`
 	// Orphans is how many attachments nothing refers to.
@@ -59,9 +61,16 @@ func (a *App) Capacity() (*Capacity, error) {
 	}
 	out.Records = len(records)
 	for _, rec := range records {
-		if rec.Kind == "delete" {
-			out.Tombstones++
+		if rec.Kind != "delete" {
+			continue
 		}
+		out.Tombstones++
+		// A tombstone is a row plus a packed range: the origin, the two
+		// sequence numbers, and the signature and author that every record
+		// carries. The estimate is what the view needs; the exact split is
+		// not worth a second query.
+		out.TombstoneBytes += int64(len(rec.ID.Origin) + len(rec.Body) +
+			len(rec.Author) + len(rec.Signature) + 32)
 	}
 
 	// The attachments and the orphans.
