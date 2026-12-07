@@ -20,6 +20,11 @@ jobs:
   test:
     name: test
     runs-on: ubuntu-latest
+    env:
+      # The GUI layer needs GTK4 and WebKitGTK to compile with cgo. The tests
+      # do not exercise a window, so build them against the CGO-free backend
+      # and skip the system libraries entirely.
+      CGO_ENABLED: "0"
     steps:
       - uses: actions/checkout@v4
 
@@ -29,10 +34,10 @@ jobs:
           cache: true
 
       - name: Go tests
-        run: go test ./...
+        run: go test -tags purego ./...
 
       - name: Go tests with the race detector
-        run: go test -race ./...
+        run: go test -race -tags purego ./...
 
       - name: Frontend tests
         run: |
