@@ -217,4 +217,6 @@ lanmsg/
 
 体积：macOS 约 24 MB，Windows 约 25 MB，单文件，无外部运行时。
 
+内存：空闲约 10 MB，突发 200 张图（21 MB）时峰值约 17 MB。可用 `LANMSG_MEMLIMIT` 调整（如 `LANMSG_MEMLIMIT=64MiB`）。
+
 选型理由见 `docs/adr/`。
