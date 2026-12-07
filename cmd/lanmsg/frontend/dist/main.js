@@ -72,6 +72,8 @@ const api = {
   generateInvite: () => Call.ByName(`${SVC}.GenerateInvite`),
   setInvite: (code) => Call.ByName(`${SVC}.SetInvite`, code),
   setTheme: (theme) => Call.ByName(`${SVC}.SetTheme`, theme),
+  capacity: () => Call.ByName(`${SVC}.Capacity`),
+  collectOrphans: () => Call.ByName(`${SVC}.CollectOrphans`),
   approvePeer: (peerId, allow) =>
     Call.ByName(`${SVC}.ApprovePeer`, peerId, allow),
 };
@@ -237,6 +239,9 @@ function visibleRecords() {
   return state.records.filter((r) => {
     if (state.activePeerId && r.origin !== state.activePeerId) return false;
     if (state.activeKind && r.kind !== state.activeKind) return false;
+    // Tombstones are bookkeeping: a deleted record already says it is gone,
+    // so they stay out of the log unless they are what you asked for.
+    if (!state.activeKind && r.kind === "delete") return false;
     return true;
   });
 }
@@ -283,10 +288,12 @@ function renderRecord(rec) {
   body.className = "record-body";
 
   if (rec.kind === "delete") {
-    // A tombstone has no content of its own: it says what it removed.
+    // A tombstone has no content of its own: it says what it removed. The
+    // record id is kept as a tooltip; it means nothing to a person.
     const text = document.createElement("span");
     text.className = "tombstone-note";
-    text.textContent = `删除了 ${rec.body}`;
+    text.textContent = "删除了一条记录";
+    text.title = rec.body;
     body.appendChild(text);
   } else if (rec.deleted) {
     const text = document.createElement("span");

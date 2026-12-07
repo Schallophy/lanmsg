@@ -137,9 +137,13 @@ function extractConst(name) {
   // shows up as binary.
   assert.match(source, /if \(rec\.kind === "delete"\)/);
   assert.match(source, /rec\.deleted/);
-  assert.match(source, /删除了 \$\{rec\.body\}/);
+  assert.match(source, /删除了一条记录/);
   assert.match(css, /\.record-tombstone/);
   assert.match(css, /\.record-gone/);
+
+  // A tombstone stays out of the log unless the delete filter asks for it:
+  // the deleted record already says it is gone.
+  assert.match(source, /if \(!state\.activeKind && r\.kind === "delete"\) return false;/);
 
   // A tombstone cannot be deleted again, and a record with no content has
   // nothing to copy.
