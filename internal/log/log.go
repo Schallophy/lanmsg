@@ -226,48 +226,71 @@ func (s *Service) Apply(ctx context.Context, r record.Record, attachments map[st
 // applyDelete removes the content of the records a target covers.
 //
 // The tombstone is already stored, so the log keeps its place.
+//
+// The target is remembered until every record it names has arrived. A range
+// can arrive with holes in it, and a hole must not mean that a later arrival
+// escapes the deletion.
 func (s *Service) applyDelete(ctx context.Context, target record.Target) error {
-	exists, err := s.store.HasRecord(ctx, record.ID{Origin: target.Origin, Seq: target.From})
-	if err != nil {
-		return err
-	}
-	if !exists {
-		// The record has not arrived yet. Remember the deletion.
-		s.mu.Lock()
-		key := target.Origin
-		s.pending[key] = append(s.pending[key], target)
-		s.mu.Unlock()
+	s.mu.Lock()
+	s.pending[target.Origin] = append(s.pending[target.Origin], target)
+	s.mu.Unlock()
+
+	return s.sweep(ctx, target.Origin)
+}
+
+// sweep deletes whatever the pending targets for an origin cover, and drops
+// the targets whose whole range has arrived.
+func (s *Service) sweep(ctx context.Context, origin string) error {
+	s.mu.Lock()
+	targets := s.pending[origin]
+	s.mu.Unlock()
+	if len(targets) == 0 {
 		return nil
 	}
 
-	for seq := target.From; seq <= target.To; seq++ {
-		id := record.ID{Origin: target.Origin, Seq: seq}
-		has, err := s.store.HasRecord(ctx, id)
-		if err != nil {
-			return err
+	kept := targets[:0]
+	for _, t := range targets {
+		complete := true
+		for seq := t.From; seq <= t.To; seq++ {
+			id := record.ID{Origin: origin, Seq: seq}
+			has, err := s.store.HasRecord(ctx, id)
+			if err != nil {
+				return err
+			}
+			if !has {
+				// Not here yet. Keep the target so that the record is
+				// deleted when it turns up.
+				complete = false
+				continue
+			}
+			if err := s.store.DeleteRecord(ctx, id); err != nil {
+				return err
+			}
 		}
-		if !has {
-			continue
-		}
-		if err := s.store.DeleteRecord(ctx, id); err != nil {
-			return err
+		if !complete {
+			kept = append(kept, t)
 		}
 	}
+
+	s.mu.Lock()
+	if len(kept) == 0 {
+		delete(s.pending, origin)
+	} else {
+		s.pending[origin] = kept
+	}
+	s.mu.Unlock()
 	return nil
 }
 
 // applyPending applies the deletions that were waiting for a record.
 func (s *Service) applyPending(ctx context.Context, id record.ID) {
 	s.mu.Lock()
-	targets := s.pending[id.Origin]
-	delete(s.pending, id.Origin)
+	waiting := len(s.pending[id.Origin]) > 0
 	s.mu.Unlock()
-
-	for _, t := range targets {
-		if t.Contains(id) {
-			s.store.DeleteRecord(ctx, id)
-		}
+	if !waiting {
+		return
 	}
+	s.sweep(ctx, id.Origin)
 }
 
 // Records returns the log, newest last.
