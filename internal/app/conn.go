@@ -394,6 +394,11 @@ func (a *App) viewOf(rec record.Record) (MessageView, error) {
 				MIME: att.MIME,
 				Size: att.Size,
 			}
+			// The webview fetches the bytes through /attachment/<id>, so it
+			// needs the path the handler should serve.
+			if path, err := a.store.AttachmentPath(a.ctx, att.Hash); err == nil {
+				fv.Path = path
+			}
 			if strings.HasPrefix(att.MIME, "image/") {
 				fv.ImageURL = "/attachment/" + att.Hash
 			}

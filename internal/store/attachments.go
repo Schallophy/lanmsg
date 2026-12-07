@@ -99,15 +99,24 @@ ORDER BY position ASC, hash ASC`, id.Origin, int64(id.Seq))
 	return out, rows.Err()
 }
 
-// AttachmentBytes reads the content of an attachment.
-func (s *Store) AttachmentBytes(ctx context.Context, hash string) ([]byte, error) {
+// AttachmentPath returns where an attachment's bytes live on disk.
+func (s *Store) AttachmentPath(ctx context.Context, hash string) (string, error) {
 	var path string
 	err := s.db.QueryRowContext(ctx, `SELECT path FROM attachments WHERE hash = ?`, hash).Scan(&path)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrNotFound
+		return "", ErrNotFound
 	}
 	if err != nil {
-		return nil, fmt.Errorf("store: attachment path: %w", err)
+		return "", fmt.Errorf("store: attachment path: %w", err)
+	}
+	return path, nil
+}
+
+// AttachmentBytes reads the content of an attachment.
+func (s *Store) AttachmentBytes(ctx context.Context, hash string) ([]byte, error) {
+	path, err := s.AttachmentPath(ctx, hash)
+	if err != nil {
+		return nil, err
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
