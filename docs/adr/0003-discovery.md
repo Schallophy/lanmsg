@@ -48,7 +48,14 @@ go func() {
 
 同理，`entries` channel 由 zeroconf 自己的 mainloop 关闭，代码里再关一次会 panic（`close of closed channel`）。
 
+## 补充：手动连接（2026-12-07）
+
+mDNS 依赖局域网组播，而组播比想象中脆弱。实测发现：装了 Tailscale 并开启网络扩展的机器（`RouteAll: true`、`NetfilterMode: 2`），**所有** UDP 组播在网卡出口被丢弃——不只是 mDNS，SSDP 也一样，连系统自带的 `dns-sd -B` 都收不到任何服务。表现是 `sendto` 返回 `No route to host`，但这个错误名有误导性：路由表里明明有正确的组播路由，包是过了路由选择之后才被丢的。
+
+所以不能只依赖 mDNS。设置里加了「手动连接」：填 `host` 或 `host:port`，本机直接拨过去。走的是同一条加密通道、同一套审批，只是跳过了发现这一步。
+
 ## 后果
 
 - 依赖一个半停更的库，版本必须精确 pin，升级时要重新验证 Windows 行为。
-- 某些企业网段的 VLAN 会屏蔽 mDNS，节点发现不到，需要手输 IP（当前版本尚未实现手输路径）。
+- 某些企业网段的 VLAN 会屏蔽 mDNS，节点发现不到。现在可以在设置里手动填地址，不再卡死。
+- 手动连接的地址会记住，之后像发现到的节点一样自动重试。

@@ -160,6 +160,8 @@ type App struct {
 	pairing map[string]bool
 	// secret is the shared secret. It may be nil before pairing.
 	secret *secret.Secret
+	// wantPort is the port the caller asked for, or zero.
+	wantPort int
 	// port is the TCP port in use.
 	port int
 	// name is this node's display name.
@@ -218,6 +220,7 @@ func New(opts Options) (*App, error) {
 		ctx:       ctx,
 		cancel:    cancel,
 		events:    make(chan Event, 256),
+		wantPort:  opts.Port,
 		copyText:  clip.WriteText,
 		copyImage: clip.WriteImage,
 	}
@@ -473,12 +476,18 @@ func (a *App) GenerateInviteCode() (string, error) {
 
 // listen opens the TCP listener.
 func (a *App) listen() error {
-	ln, err := net.Listen("tcp", fmt.Sprintf(":%d", DefaultPort))
-	if err != nil {
+	// A caller that names a port gets it; otherwise try the default and fall
+	// back to a free one, so that two nodes on one machine both work.
+	port := a.wantPort
+	if port == 0 {
+		port = DefaultPort
+	}
+	ln, err := net.Listen("tcp", fmt.Sprintf(":%d", port))
+	if err != nil && a.wantPort == 0 {
 		ln, err = net.Listen("tcp", ":0")
-		if err != nil {
-			return fmt.Errorf("app: listen: %w", err)
-		}
+	}
+	if err != nil {
+		return fmt.Errorf("app: listen on %d: %w", port, err)
 	}
 	addr := ln.Addr().(*net.TCPAddr)
 	a.mu.Lock()

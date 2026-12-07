@@ -291,6 +291,35 @@ func (s *Service) SetInvite(code string) error {
 	return a.SetInviteCode(code)
 }
 
+// ConnectTo dials a node at an address the user typed.
+//
+// The fallback when mDNS is blocked.
+func (s *Service) ConnectTo(address string) error {
+	a := s.app
+	if a == nil {
+		return fmt.Errorf("应用尚未就绪")
+	}
+	return a.ConnectTo(address)
+}
+
+// ConnectToPair asks a node at an address for its invite code.
+func (s *Service) ConnectToPair(address string) error {
+	a := s.app
+	if a == nil {
+		return fmt.Errorf("应用尚未就绪")
+	}
+	return a.ConnectToPair(address)
+}
+
+// ForgetPeer removes a peer from the list.
+func (s *Service) ForgetPeer(peerID string) error {
+	a := s.app
+	if a == nil {
+		return fmt.Errorf("应用尚未就绪")
+	}
+	return a.ForgetPeer(peerID)
+}
+
 // PairWith asks a discovered node to hand over its invite code.
 //
 // It is what a node with no secret uses to join the log: it cannot connect,

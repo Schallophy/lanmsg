@@ -188,3 +188,13 @@ console.log("frontend tests passed");
   assert.match(source, /nearBottom/);
   assert.match(source, /if \(nearBottom\) \{/);
 }
+
+// --- manual connect, for when mDNS is blocked ---
+
+{
+  assert.match(html, /id="manual-addr"/);
+  assert.match(html, /id="btn-manual-connect"/);
+  assert.match(source, /connectTo: \(address\)/);
+  assert.match(source, /connectToPair: \(address\)/);
+  assert.match(source, /forgetPeer/);
+}

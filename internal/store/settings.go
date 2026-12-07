@@ -104,3 +104,20 @@ func boolString(b bool) string {
 	}
 	return "0"
 }
+
+// ForgetNode removes a known node and the fact that it was approved.
+func (s *Store) ForgetNode(ctx context.Context, id string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("store: begin: %w", err)
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.ExecContext(ctx, `DELETE FROM nodes WHERE id = ?`, id); err != nil {
+		return fmt.Errorf("store: forget node: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM settings WHERE key = ?`, "node.approved."+id); err != nil {
+		return fmt.Errorf("store: forget approval: %w", err)
+	}
+	return tx.Commit()
+}

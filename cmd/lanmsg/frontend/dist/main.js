@@ -53,6 +53,7 @@ const el = {
   inviteIn: document.getElementById("invite-in"),
   fingerprintText: document.getElementById("fingerprint-text"),
   filePicker: document.getElementById("file-picker"),
+  manualAddr: document.getElementById("manual-addr"),
 };
 
 // ---------- backend calls ----------
@@ -77,6 +78,9 @@ const api = {
   setInvite: (code) => Call.ByName(`${SVC}.SetInvite`, code),
   setTheme: (theme) => Call.ByName(`${SVC}.SetTheme`, theme),
   pairWith: (peerId) => Call.ByName(`${SVC}.PairWith`, peerId),
+  connectTo: (address) => Call.ByName(`${SVC}.ConnectTo`, address),
+  connectToPair: (address) => Call.ByName(`${SVC}.ConnectToPair`, address),
+  forgetPeer: (peerId) => Call.ByName(`${SVC}.ForgetPeer`, peerId),
   capacity: () => Call.ByName(`${SVC}.Capacity`),
   collectOrphans: () => Call.ByName(`${SVC}.CollectOrphans`),
   approvePeer: (peerId, allow) =>
@@ -217,7 +221,26 @@ function renderPeers() {
       renderPeers();
       renderMessages();
     };
+    row.oncontextmenu = (e) => {
+      e.preventDefault();
+      forgetPeer(peer);
+    };
+    row.title = "右键移除";
     el.peerList.appendChild(row);
+  }
+}
+
+async function forgetPeer(peer) {
+  const name = peer.name || peer.id;
+  if (!confirm(`移除 ${name}？`)) return;
+  try {
+    await api.forgetPeer(peer.id);
+    if (state.activePeerId === peer.id) state.activePeerId = null;
+    await refreshPeers();
+    await refreshRecords();
+    toast("已移除");
+  } catch (err) {
+    toast(errorText(err), "error");
   }
 }
 
@@ -722,6 +745,30 @@ document.getElementById("btn-apply-invite").onclick = async () => {
     el.inviteIn.value = "";
     await refreshStatus();
     toast("密钥已更新");
+  } catch (err) {
+    toast(errorText(err), "error");
+  }
+};
+
+document.getElementById("btn-manual-connect").onclick = async () => {
+  const address = el.manualAddr.value.trim();
+  if (!address) {
+    toast("请填写地址", "error");
+    return;
+  }
+  try {
+    // A node with no secret has to ask for one rather than connect.
+    if (state.status && !state.status.hasSecret) {
+      await api.connectToPair(address);
+      toast("已配对，正在连接");
+    } else {
+      await api.connectTo(address);
+      toast("已连接");
+    }
+    el.manualAddr.value = "";
+    await refreshStatus();
+    await refreshPeers();
+    await refreshRecords();
   } catch (err) {
     toast(errorText(err), "error");
   }

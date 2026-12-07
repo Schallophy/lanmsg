@@ -28,6 +28,7 @@ func main() {
 	invite := flag.String("invite", "", "invite code to adopt")
 	generate := flag.Bool("generate-invite", false, "generate a new invite code and print it")
 	name := flag.String("name", "", "display name")
+	port := flag.Int("port", 0, "TCP port to listen on (0 picks one)")
 	timeout := flag.Duration("timeout", 30*time.Second, "how long to run")
 	flag.Parse()
 
@@ -48,7 +49,7 @@ func main() {
 	}
 	defer st.Close()
 
-	core, err := app.New(app.Options{Store: st})
+	core, err := app.New(app.Options{Store: st, Port: *port})
 	if err != nil {
 		log.Fatalf("new app: %v", err)
 	}
@@ -106,6 +107,23 @@ func main() {
 		for scanner.Scan() {
 			line := strings.TrimSpace(scanner.Text())
 			if line == "" {
+				continue
+			}
+			// "connect <addr>" dials a node by address, for when mDNS does
+			// not work.
+			if kind, rest, ok := strings.Cut(line, " "); ok && kind == "connect" {
+				addr := strings.TrimSpace(rest)
+				var err error
+				if core.HasSecret() {
+					err = core.ConnectTo(addr)
+				} else {
+					err = core.ConnectToPair(addr)
+				}
+				if err != nil {
+					fmt.Printf("CONNECT-ERROR %v\n", err)
+				} else {
+					fmt.Printf("CONNECTED-TO %s\n", addr)
+				}
 				continue
 			}
 			// "cap" prints what the log costs.
