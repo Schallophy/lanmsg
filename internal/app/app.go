@@ -547,6 +547,11 @@ func (a *App) onPeerDiscovered(p discovery.Peer) {
 	if p.ID == a.nodeID() {
 		return
 	}
+	// Read the secret state before taking the lock: HasSecret takes the read
+	// lock itself, and sync.RWMutex is not reentrant, so calling it inside
+	// the write lock below would deadlock.
+	hasSecret := a.HasSecret()
+
 	a.mu.Lock()
 	state, ok := a.peers[p.ID]
 	if !ok {
@@ -557,7 +562,7 @@ func (a *App) onPeerDiscovered(p discovery.Peer) {
 	status := StatusOffline
 	// A node with no secret cannot connect to anyone; the one thing it can
 	// do is ask a node that has one to hand it over.
-	if !a.HasSecret() && p.Fingerprint != "" {
+	if !hasSecret && p.Fingerprint != "" {
 		status = StatusPairable
 	}
 	state.view = PeerView{

@@ -1,8 +1,18 @@
 // Package discovery advertises this node on the LAN and finds other nodes.
 //
-// Nodes are found over mDNS (DNS-SD). There is no pairing step: every node
-// that runs lanmsg announces itself, and any node that holds the same shared
-// secret can connect.
+// Two transports run at once:
+//
+//   - mDNS (DNS-SD), the standard way, which works on most networks.
+//   - UDP subnet broadcast, for the networks where multicast is dropped.
+//     A Tailscale network extension, for one, installs a reject route for
+//     224.0.0.0/4 on the physical interface, and some Wi-Fi networks block
+//     multicast outright; a subnet broadcast still gets through.
+//
+// Either one finding a peer is enough. A peer found by both is reported
+// once.
+//
+// There is no pairing step: every node that runs lanmsg announces itself,
+// and any node that holds the same shared secret can connect.
 //
 // The shared secret is what makes an announced node trustworthy. The
 // fingerprint is published in the TXT record so that a node can tell a
@@ -64,6 +74,7 @@ func (p Peer) Address() string {
 type Discoverer struct {
 	mu       sync.Mutex
 	server   *zeroconf.Server
+	cast     *broadcaster
 	peers    map[string]Peer
 	onChange func(Peer, bool) // peer, appeared
 	cancel   context.CancelFunc
@@ -94,6 +105,20 @@ func New(nodeID, name, platform, fingerprint string, port int, version int) (*Di
 		return nil, fmt.Errorf("discovery: register: %w", err)
 	}
 	d.server = server
+
+	// The broadcast fallback. It is allowed to fail: a node with no usable
+	// broadcast interface still has mDNS.
+	if b, err := newBroadcaster(broadcastMessage{
+		Kind:        "hello",
+		ID:          nodeID,
+		Name:        name,
+		Platform:    platform,
+		Fingerprint: fingerprint,
+		Port:        port,
+		Version:     version,
+	}, nil); err == nil {
+		d.cast = b
+	}
 	return d, nil
 }
 
@@ -105,8 +130,14 @@ func New(nodeID, name, platform, fingerprint string, port int, version int) (*Di
 func (d *Discoverer) Browse(ctx context.Context, onChange func(Peer, bool)) func() {
 	d.mu.Lock()
 	d.onChange = onChange
+	if d.cast != nil {
+		d.cast.onChange = onChange
+	}
 	d.mu.Unlock()
 
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	entries := make(chan *zeroconf.ServiceEntry, 32)
 	browseCtx, cancel := context.WithCancel(ctx)
 
@@ -256,6 +287,9 @@ func (d *Discoverer) Close() error {
 	}
 	if server != nil {
 		server.Shutdown()
+	}
+	if cast := d.cast; cast != nil {
+		cast.close()
 	}
 	return nil
 }
