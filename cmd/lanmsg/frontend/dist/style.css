@@ -438,6 +438,22 @@ body {
   font-family: var(--mono);
 }
 
+/* A tombstone is the record of a deletion, so it reads as a quiet note
+   rather than as content. */
+.record-tombstone .tombstone-note {
+  font-size: 12px;
+  color: var(--text-dim);
+  font-family: var(--mono);
+}
+
+/* A record whose content is gone keeps its place in the log, so that the
+   timeline still shows something was there. */
+.record-gone .gone-note {
+  font-size: 12px;
+  color: var(--text-dim);
+  font-style: italic;
+}
+
 .record-toolbar {
   display: flex;
   gap: 6px;

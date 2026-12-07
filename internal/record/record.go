@@ -109,6 +109,9 @@ type Record struct {
 	At int64 `json:"at"`
 	// Signature covers the fields above.
 	Signature []byte `json:"signature"`
+	// Deleted says the content was removed by a tombstone. It is local
+	// state, not part of the record: it is not signed and never travels.
+	Deleted bool `json:"-"`
 }
 
 // SigningBytes returns the bytes a signature covers.

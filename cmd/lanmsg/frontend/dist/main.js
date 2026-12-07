@@ -215,6 +215,7 @@ function renderKinds() {
     { key: "text", label: "文字" },
     { key: "image", label: "图片" },
     { key: "file", label: "文件" },
+    { key: "delete", label: "删除" },
   ];
   for (const k of kinds) {
     const row = document.createElement("div");
@@ -261,6 +262,8 @@ function renderMessages() {
 function renderRecord(rec) {
   const wrap = document.createElement("div");
   wrap.className = "record";
+  if (rec.kind === "delete") wrap.classList.add("record-tombstone");
+  if (rec.deleted) wrap.classList.add("record-gone");
 
   const head = document.createElement("div");
   head.className = "record-head";
@@ -279,7 +282,18 @@ function renderRecord(rec) {
   const body = document.createElement("div");
   body.className = "record-body";
 
-  if (rec.kind === "file") {
+  if (rec.kind === "delete") {
+    // A tombstone has no content of its own: it says what it removed.
+    const text = document.createElement("span");
+    text.className = "tombstone-note";
+    text.textContent = `删除了 ${rec.body}`;
+    body.appendChild(text);
+  } else if (rec.deleted) {
+    const text = document.createElement("span");
+    text.className = "gone-note";
+    text.textContent = "已删除";
+    body.appendChild(text);
+  } else if (rec.kind === "file") {
     const file = (rec.files && rec.files[0]) || {};
     const icon = document.createElement("span");
     icon.className = "file-icon";
@@ -311,13 +325,16 @@ function renderRecord(rec) {
   const toolbar = document.createElement("div");
   toolbar.className = "record-toolbar";
 
-  const copyBtn = document.createElement("button");
-  copyBtn.className = "msg-tool";
-  copyBtn.textContent = "复制";
-  copyBtn.onclick = () => copyText(rec.body);
-  toolbar.appendChild(copyBtn);
+  // Nothing to copy from a tombstone or from a record whose content is gone.
+  if (rec.kind !== "delete" && !rec.deleted) {
+    const copyBtn = document.createElement("button");
+    copyBtn.className = "msg-tool";
+    copyBtn.textContent = "复制";
+    copyBtn.onclick = () => copyText(rec.body);
+    toolbar.appendChild(copyBtn);
+  }
 
-  if (rec.origin === state.status?.nodeId) {
+  if (rec.origin === state.status?.nodeId && !rec.deleted && rec.kind !== "delete") {
     const delBtn = document.createElement("button");
     delBtn.className = "msg-tool";
     delBtn.textContent = "删除";
@@ -327,7 +344,7 @@ function renderRecord(rec) {
 
   wrap.appendChild(head);
   wrap.appendChild(body);
-  wrap.appendChild(toolbar);
+  if (toolbar.childNodes.length) wrap.appendChild(toolbar);
   return wrap;
 }
 

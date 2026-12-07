@@ -227,7 +227,7 @@ func (s *Store) Records(ctx context.Context, limit int) ([]record.Record, error)
 		limit = 1000
 	}
 	rows, err := s.db.QueryContext(ctx, `
-SELECT origin, seq, lamport, author, kind, body, reply_to, at, signature
+SELECT origin, seq, lamport, author, kind, body, reply_to, at, signature, deleted
 FROM records ORDER BY lamport ASC, origin ASC, seq ASC LIMIT ?`, limit)
 	if err != nil {
 		return nil, fmt.Errorf("store: records: %w", err)
@@ -240,10 +240,12 @@ FROM records ORDER BY lamport ASC, origin ASC, seq ASC LIMIT ?`, limit)
 		var origin string
 		var seq, lamport, at int64
 		var kind, replyTo string
+		var deleted int
 		if err := rows.Scan(&origin, &seq, &lamport, &r.Author, &kind, &r.Body,
-			&replyTo, &at, &r.Signature); err != nil {
+			&replyTo, &at, &r.Signature, &deleted); err != nil {
 			return nil, fmt.Errorf("store: scan record: %w", err)
 		}
+		r.Deleted = deleted != 0
 		r.ID = record.ID{Origin: origin, Seq: uint64(seq)}
 		r.Lamport = uint64(lamport)
 		r.Kind = record.Kind(kind)
@@ -263,7 +265,7 @@ FROM records ORDER BY lamport ASC, origin ASC, seq ASC LIMIT ?`, limit)
 // It is used to answer a sync request for a range.
 func (s *Store) RecordsFrom(ctx context.Context, origin string, from, to uint64) ([]record.Record, error) {
 	rows, err := s.db.QueryContext(ctx, `
-SELECT origin, seq, lamport, author, kind, body, reply_to, at, signature
+SELECT origin, seq, lamport, author, kind, body, reply_to, at, signature, deleted
 FROM records WHERE origin = ? AND seq >= ? AND seq <= ?
 ORDER BY seq ASC`, origin, int64(from), int64(to))
 	if err != nil {
@@ -276,10 +278,12 @@ ORDER BY seq ASC`, origin, int64(from), int64(to))
 		var r record.Record
 		var seq, lamport, at int64
 		var kind, replyTo string
+		var deleted int
 		if err := rows.Scan(&r.ID.Origin, &seq, &lamport, &r.Author, &kind, &r.Body,
-			&replyTo, &at, &r.Signature); err != nil {
+			&replyTo, &at, &r.Signature, &deleted); err != nil {
 			return nil, fmt.Errorf("store: scan record: %w", err)
 		}
+		r.Deleted = deleted != 0
 		r.ID.Seq = uint64(seq)
 		r.Lamport = uint64(lamport)
 		r.Kind = record.Kind(kind)

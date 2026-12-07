@@ -357,14 +357,22 @@ func (a *App) viewOf(rec record.Record) (MessageView, error) {
 		Origin:  rec.ID.Origin,
 		Kind:    string(rec.Kind),
 		At:      rec.At,
-		Deleted: len(rec.Body) == 0 && rec.Kind != record.KindDelete,
+		Deleted: rec.Deleted,
 	}
 	if rec.ReplyTo != nil {
 		view.ReplyTo = rec.ReplyTo.String()
 	}
 
 	body := rec.Body
-	if rec.Kind != record.KindDelete && rec.Kind != record.KindRestore {
+	if rec.Kind == record.KindDelete || rec.Kind == record.KindRestore {
+		// A tombstone's body is a packed range, not text. Show the range it
+		// names, or nothing if it cannot be read.
+		if target, ok := rec.DeleteTarget(); ok {
+			body = []byte(target.String())
+		} else {
+			body = nil
+		}
+	} else if !rec.Deleted {
 		a.mu.RLock()
 		sec := a.secret
 		a.mu.RUnlock()

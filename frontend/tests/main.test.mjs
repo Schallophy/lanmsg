@@ -129,6 +129,23 @@ function extractConst(name) {
   assert.match(css, /\.filter-item/);
 }
 
+// --- a deletion reads as a note, not as content ---
+
+{
+  // The view marks a deleted record; the renderer has to honour both the
+  // mark and the tombstone's own kind, otherwise a tombstone's packed range
+  // shows up as binary.
+  assert.match(source, /if \(rec\.kind === "delete"\)/);
+  assert.match(source, /rec\.deleted/);
+  assert.match(source, /删除了 \$\{rec\.body\}/);
+  assert.match(css, /\.record-tombstone/);
+  assert.match(css, /\.record-gone/);
+
+  // A tombstone cannot be deleted again, and a record with no content has
+  // nothing to copy.
+  assert.match(source, /rec\.kind !== "delete" && !rec\.deleted/);
+}
+
 // --- the theme rules still hold ---
 
 {
