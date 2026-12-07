@@ -342,12 +342,47 @@ func (p sessionPeer) Send(ctx context.Context, msg sync.Message) error {
 }
 
 // emitRecord tells the GUI about a record that arrived.
+//
+// When the user asked for it, the record's content goes onto the system
+// clipboard as well, so that a message written on the other machine can be
+// pasted straight into the editor here.
 func (a *App) emitRecord(rec record.Record) {
 	view, err := a.viewOf(rec)
 	if err != nil {
 		return
 	}
 	a.emit(Event{Type: EventMessage, PeerID: rec.ID.Origin, Message: &view})
+	a.autoCopy(view)
+}
+
+// autoCopy puts a record's content on the clipboard when the setting is on.
+//
+// Only records from other nodes are copied: echoing back what this node just
+// wrote would overwrite whatever the user had copied.
+func (a *App) autoCopy(view MessageView) {
+	if view.Origin == a.nodeID() || view.Deleted || view.Kind == string(record.KindDelete) {
+		return
+	}
+	if !a.AutoCopyEnabled() {
+		return
+	}
+	// The clipboard write can block while another process holds it, so it
+	// runs off the receive loop.
+	go func() {
+		switch record.Kind(view.Kind) {
+		case record.KindText:
+			if strings.TrimSpace(view.Body) != "" && a.copyText != nil {
+				a.copyText(a.ctx, view.Body)
+			}
+		case record.KindImage:
+			for _, f := range view.Files {
+				if strings.HasPrefix(f.MIME, "image/") && f.Path != "" && a.copyImage != nil {
+					a.copyImage(a.ctx, f.Path)
+					return
+				}
+			}
+		}
+	}()
 }
 
 // viewOf builds the GUI view of a record.

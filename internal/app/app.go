@@ -169,6 +169,11 @@ type App struct {
 	// pairSink is called when a node asks to pair.
 	pairSink func(PairRequest) bool
 
+	// copyText and copyImage put content on the system clipboard. They are
+	// fields so that a test can watch what a received record does.
+	copyText  func(context.Context, string) error
+	copyImage func(context.Context, string) error
+
 	disc *discovery.Discoverer
 	ctx  context.Context
 	// cancel stops the node.
@@ -200,14 +205,16 @@ func New(opts Options) (*App, error) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	a := &App{
-		store:    opts.Store,
-		peers:    map[string]*peerState{},
-		sessions: map[string]*transport.Session{},
-		dialing:  map[string]bool{},
-		pending:  map[string]chan bool{},
-		ctx:      ctx,
-		cancel:   cancel,
-		events:   make(chan Event, 256),
+		store:     opts.Store,
+		peers:     map[string]*peerState{},
+		sessions:  map[string]*transport.Session{},
+		dialing:   map[string]bool{},
+		pending:   map[string]chan bool{},
+		ctx:       ctx,
+		cancel:    cancel,
+		events:    make(chan Event, 256),
+		copyText:  clip.WriteText,
+		copyImage: clip.WriteImage,
 	}
 	return a, nil
 }

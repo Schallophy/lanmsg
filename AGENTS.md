@@ -11,13 +11,28 @@ lanmsg 的开发约定。
 | `cmd/lanmsg-node/` | 无界面节点，用于在一台机器上测两个节点 |
 | `internal/protocol/` | 帧格式与消息类型 |
 | `internal/secret/` | 共享密钥、邀请码、密钥派生 |
+| `internal/identity/` | Ed25519 身份、署名与指纹 |
 | `internal/transport/` | 加密会话与握手 |
 | `internal/discovery/` | mDNS 发现与广播 |
+| `internal/vclock/` | 向量时钟与缺失区间 |
+| `internal/record/` | 记录模型、墓碑范围、排序 |
+| `internal/log/` | 写记录、应用删除 |
+| `internal/sync/` | 缺口交换与线路编码 |
 | `internal/store/` | SQLite 与附件归档 |
 | `internal/clip/` | 系统剪贴板封装 |
-| `internal/app/` | 业务逻辑：节点、连接、会话、消息 |
+| `internal/app/` | 业务逻辑：节点、连接、共享日志 |
 
-依赖方向：`cmd` → `app` → {`protocol`, `transport`, `discovery`, `store`, `clip`, `secret`}。底层包不反向依赖 `app`。
+依赖方向：`cmd` → `app` → {`log`, `sync`, `protocol`, `transport`, `discovery`, `store`, `clip`, `secret`, `record`, `vclock`, `identity`}。底层包不反向依赖 `app`。
+
+## 数据模型
+
+全局只有一份日志，没有私聊。每条记录用 `(origin, seq)` 标识，排序用 `(lamport, origin, seq)`。删除是一条 `KindDelete` 记录，指向 `(origin, from..to)`。详见 `docs/adr/0005-shared-log.md`。
+
+三条不能破的性质：
+
+1. **同一个 `(origin, seq)` 永远只有一份内容。** 记录写下去就不可改。所以不要试图「重写」一条已有记录（比如把多条墓碑合并成一条再改它的 body）——不同节点会对同一个 id 持有不同字节。
+2. **删除必须能被每个节点读到。** 墓碑正文不加密。
+3. **删除要真的删。** 正文置空，附件在没有记录引用时从磁盘删除。不要加「恢复」——内容已经不在了，恢复只能恢复空壳。
 
 ## 构建与测试
 
