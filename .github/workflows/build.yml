@@ -1,0 +1,154 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  GO_VERSION: "1.26.4"
+
+jobs:
+  # The tests run once, on Linux, before any binary is built. There is no
+  # point spending five matrix slots to learn that a test fails.
+  test:
+    name: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - name: Go tests
+        run: go test ./...
+
+      - name: Go tests with the race detector
+        run: go test -race ./...
+
+      - name: Frontend tests
+        run: |
+          node frontend/tests/main.test.mjs
+          node frontend/tests/theme.test.mjs
+
+  # One binary per platform. All of them are built with CGO_ENABLED=0 and the
+  # purego backend, which is what makes a cross-compile possible without a C
+  # toolchain or a per-OS runner.
+  #
+  # On Linux the purego backend loads GTK4 and WebKitGTK 6.0 at run time
+  # instead of linking them, so the binary builds anywhere and needs those
+  # libraries installed on the machine that runs it. That is stated in the
+  # release notes rather than left for the user to discover.
+  build:
+    name: build ${{ matrix.goos }}/${{ matrix.goarch }}
+    needs: test
+    runs-on: ubuntu-latest
+    env:
+      NAME: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - goos: darwin
+            goarch: arm64
+            name: lanmsg-darwin-arm64
+          - goos: darwin
+            goarch: amd64
+            name: lanmsg-darwin-amd64
+          - goos: windows
+            goarch: amd64
+            name: lanmsg-windows-amd64.exe
+          - goos: linux
+            goarch: amd64
+            name: lanmsg-linux-amd64
+          - goos: linux
+            goarch: arm64
+            name: lanmsg-linux-arm64
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - name: Build
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          CGO_ENABLED: "0"
+        run: |
+          mkdir -p dist
+          # Windows needs the GUI subsystem, otherwise double-clicking the
+          # app opens a console window behind it.
+          ldflags="-s -w"
+          if [ "$GOOS" = "windows" ]; then
+            ldflags="$ldflags -H windowsgui"
+          fi
+          go build -tags purego -trimpath -ldflags "$ldflags" \
+            -o "dist/$NAME" ./cmd/lanmsg
+
+      - name: Checksum
+        run: |
+          cd dist
+          sha256sum "$NAME" > "$NAME.sha256"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: dist/${{ matrix.name }}*
+          if-no-files-found: error
+
+  # A tag publishes everything at once. The release is only created for
+  # tags, so a push to main just leaves the artifacts on the run.
+  release:
+    name: release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: List what will be published
+        run: ls -la artifacts
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*
+          generate_release_notes: true
+          body: |
+            Prebuilt binaries for macOS, Windows and Linux.
+
+            **macOS** — `lanmsg-darwin-arm64` is for Apple Silicon,
+            `lanmsg-darwin-amd64` for Intel. The binary is unsigned, so the
+            first launch needs `xattr -d com.apple.quarantine lanmsg-darwin-arm64`
+            or a right-click → Open.
+
+            **Windows** — needs the WebView2 runtime, which Windows 11 has and
+            most Windows 10 does too.
+
+            **Linux** — the CGO-free build loads GTK4 and WebKitGTK 6.0 at run
+            time. Install them first:
+
+            ```
+            # Debian / Ubuntu
+            sudo apt install libgtk-4-1 libwebkitgtk-6.0-4
+            # Fedora
+            sudo dnf install gtk4 webkitgtk6.0
+            # Arch
+            sudo pacman -S gtk4 webkitgtk-6.0
+            ```

@@ -1,5 +1,7 @@
 # lanmsg
 
+[![build](https://github.com/Schallophy/lanmsg/actions/workflows/build.yml/badge.svg)](https://github.com/Schallophy/lanmsg/actions/workflows/build.yml)
+
 局域网内的多节点消息工具。在 Mac 上开发，在 Windows 上测试时，把报错文字、截图和文件直接发给 Mac。
 
 全程离线，不出局域网，不需要账号。
@@ -30,21 +32,51 @@
 
 ## 安装
 
-macOS：
+从 [Releases](https://github.com/Schallophy/lanmsg/releases) 下载对应平台的二进制。每个平台只有一个文件，前端资源已经嵌进去，没有安装步骤。
+
+| 平台 | 文件 | 前置条件 |
+|---|---|---|
+| macOS Apple Silicon | `lanmsg-darwin-arm64` | 无 |
+| macOS Intel | `lanmsg-darwin-amd64` | 无 |
+| Windows | `lanmsg-windows-amd64.exe` | WebView2 Runtime |
+| Linux x86-64 | `lanmsg-linux-amd64` | GTK4 + WebKitGTK 6.0 |
+| Linux arm64 | `lanmsg-linux-arm64` | GTK4 + WebKitGTK 6.0 |
 
 ```sh
-make build
-./bin/lanmsg
+chmod +x lanmsg-darwin-arm64
+./lanmsg-darwin-arm64
 ```
 
-Windows（从 macOS 交叉编译）：
+**macOS** 的二进制没有签名。第一次打开会被 Gatekeeper 拦下，用下面任一方式放行：
 
 ```sh
-make build-win
-# 把 bin/lanmsg.exe 拷到 Windows 上运行
+xattr -d com.apple.quarantine ./lanmsg-darwin-arm64
+# 或者右键 → 打开 → 仍要打开
 ```
 
-Windows 端需要 **WebView2 Runtime**。Windows 11 自带，绝大多数 Windows 10 也已安装。缺失时用 `makensis` 打 NSIS 安装包会自带 1.7MB 的引导程序兜底。
+**Windows** 需要 WebView2 Runtime。Windows 11 自带，绝大多数 Windows 10 也已安装。缺失时从微软官网装一次即可。
+
+**Linux** 的构建不带 CGO，GTK4 和 WebKitGTK 6.0 在运行时加载，所以要先装：
+
+```sh
+# Debian / Ubuntu
+sudo apt install libgtk-4-1 libwebkitgtk-6.0-4
+# Fedora
+sudo dnf install gtk4 webkitgtk6.0
+# Arch
+sudo pacman -S gtk4 webkitgtk-6.0
+```
+
+### 自己编译
+
+```sh
+make build        # 当前平台
+make build-win    # 交叉编译 Windows
+make build-linux  # 交叉编译 Linux（x86-64）
+make node         # 无界面节点，用于测试
+```
+
+跨平台构建用 `CGO_ENABLED=0` 加 `-tags purego`，不需要 C 工具链或目标系统的 sysroot。
 
 ## 使用
 

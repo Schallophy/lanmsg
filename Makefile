@@ -5,7 +5,7 @@ BIN_DIR := bin
 APP := lanmsg
 NODE := lanmsg-node
 
-.PHONY: all build build-mac build-win build-purego node test test-race test-frontend vet fmt clean run install-dev
+.PHONY: all build build-mac build-win build-linux build-purego node test test-race test-frontend vet fmt clean run install-dev
 
 all: build
 
@@ -21,8 +21,16 @@ build-mac: build
 ## build-win: 从 macOS 交叉编译 Windows 二进制
 build-win:
 	@mkdir -p $(BIN_DIR)
-	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 $(GO) build -trimpath -o $(BIN_DIR)/$(APP).exe ./cmd/$(APP)
+	CGO_ENABLED=0 GOOS=windows GOARCH=amd64 $(GO) build -tags purego -trimpath \
+		-ldflags "-s -w -H windowsgui" -o $(BIN_DIR)/$(APP).exe ./cmd/$(APP)
 	@echo "built $(BIN_DIR)/$(APP).exe"
+
+## build-linux: 从 macOS 交叉编译 Linux 二进制
+build-linux:
+	@mkdir -p $(BIN_DIR)
+	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 $(GO) build -tags purego -trimpath \
+		-ldflags "-s -w" -o $(BIN_DIR)/$(APP)-linux ./cmd/$(APP)
+	@echo "built $(BIN_DIR)/$(APP)-linux"
 
 ## build-purego: 构建不使用 cgo 的 macOS 二进制
 build-purego:
