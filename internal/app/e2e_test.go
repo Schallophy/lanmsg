@@ -357,3 +357,84 @@ func TestAnAttachmentSharedByTwoRecordsSurvivesOneDeletion(t *testing.T) {
 		t.Fatalf("collecting took a live attachment: %v", err)
 	}
 }
+
+// TestDeletingAnImageFreesItsBytesOnBothNodes checks the whole promise end
+// to end: an image written on one node arrives on the other, deleting it
+// removes it from both, and the bytes are gone from both disks.
+func TestDeletingAnImageFreesItsBytesOnBothNodes(t *testing.T) {
+	ctx := context.Background()
+	sec, err := secret.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	alice, _ := newNodeWithSecret(t, sec)
+	bob, bobStore := newNodeWithSecret(t, sec)
+	connect(t, alice, bob, sec)
+	time.Sleep(500 * time.Millisecond)
+
+	png := make([]byte, 32<<10)
+	for i := range png {
+		png[i] = byte(i * 7)
+	}
+	imagePath := filepath.Join(t.TempDir(), "shot.png")
+	if err := os.WriteFile(imagePath, png, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := alice.SendImage(imagePath); err != nil {
+		t.Fatal(err)
+	}
+
+	// Bob gets the record and the bytes.
+	var bobRecord record.ID
+	waitFor(t, 15*time.Second, func() bool {
+		records, _ := bobStore.Records(ctx, 100)
+		for _, rec := range records {
+			if rec.Kind == record.KindImage && rec.ID.Origin == alice.id.NodeID {
+				atts, err := bobStore.Attachments(ctx, rec.ID)
+				if err != nil || len(atts) != 1 {
+					return false
+				}
+				if _, err := bobStore.AttachmentBytes(ctx, atts[0].Hash); err != nil {
+					return false
+				}
+				bobRecord = rec.ID
+				return true
+			}
+		}
+		return false
+	})
+
+	// Alice deletes it.
+	if err := alice.DeleteRecord(bobRecord); err != nil {
+		t.Fatal(err)
+	}
+
+	// Bob's content goes too, and so do his bytes.
+	waitFor(t, 15*time.Second, func() bool {
+		records, _ := bobStore.Records(ctx, 100)
+		var sawTombstone bool
+		for _, rec := range records {
+			if rec.Kind == record.KindDelete {
+				sawTombstone = true
+			}
+			if rec.ID == bobRecord && len(rec.Body) != 0 {
+				return false
+			}
+		}
+		if !sawTombstone {
+			return false
+		}
+		n, err := bobStore.CountAttachments(ctx)
+		return err == nil && n == 0
+	})
+
+	// Alice's bytes are gone as well.
+	n, err := alice.store.CountAttachments(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Errorf("alice still holds %d attachments", n)
+	}
+}
