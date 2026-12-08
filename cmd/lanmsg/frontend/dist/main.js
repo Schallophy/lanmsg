@@ -342,8 +342,9 @@ function renderMessages() {
 }
 
 function renderRecord(rec) {
-  // Your own records sit on the right. Which side they are on says whose
-  // they are, so they carry no name.
+  // Your own records sit on the right, with the time beside the bubble
+  // rather than inside it. Which side a record is on says whose it is, so
+  // yours carry no name.
   const mine = rec.origin === state.status?.nodeId;
 
   const wrap = document.createElement("div");
@@ -351,8 +352,10 @@ function renderRecord(rec) {
   if (mine) wrap.classList.add("record-mine");
   if (rec.kind === "delete") wrap.classList.add("record-tombstone");
 
-  const head = document.createElement("div");
-  head.className = "record-head";
+  // The meta line holds the name (the far side only) and the time. On your
+  // own records it sits beside the bubble instead of above it.
+  const meta = document.createElement("div");
+  meta.className = "record-meta";
 
   // A tombstone is a note about something gone, and it sits on its owner's
   // side like everything else. Only the other side needs a name.
@@ -360,14 +363,16 @@ function renderRecord(rec) {
     const who = document.createElement("span");
     who.className = "record-who";
     who.textContent = nodeName(rec.origin);
-    head.appendChild(who);
+    meta.appendChild(who);
   }
 
   const time = document.createElement("span");
   time.className = "record-time";
   time.textContent = formatTime(rec.at);
+  meta.appendChild(time);
 
-  head.appendChild(time);
+  const bubble = document.createElement("div");
+  bubble.className = "record-bubble";
 
   const body = document.createElement("div");
   body.className = "record-body";
@@ -429,9 +434,10 @@ function renderRecord(rec) {
     toolbar.appendChild(delBtn);
   }
 
-  wrap.appendChild(head);
-  wrap.appendChild(body);
-  if (toolbar.childNodes.length) wrap.appendChild(toolbar);
+  wrap.appendChild(meta);
+  bubble.appendChild(body);
+  if (toolbar.childNodes.length) bubble.appendChild(toolbar);
+  wrap.appendChild(bubble);
   return wrap;
 }
 

@@ -375,6 +375,11 @@ body {
 /* ---------- a record ---------- */
 
 .record {
+  /* The meta line (name and time) and the bubble are placed side by side, so
+     that on your own records the time can sit beside the bubble. */
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
   padding: 8px 10px;
   border-radius: 8px;
   border: 1px solid transparent;
@@ -386,31 +391,51 @@ body {
   position: relative;
 }
 
-.record:hover {
+/* The far side's records read top to bottom: name and time, then the
+   bubble. */
+.record:not(.record-mine) {
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+/* The hover tint belongs to the bubble, not to the row: the row holds the
+   time too, and tinting that would read as part of the message. */
+.record-bubble:hover {
   background: var(--panel-alt);
 }
 
 /* Your own records sit on the right, so the side a record is on says who
-   wrote it. The bubble is the same shape as the far side's, mirrored. */
+   wrote it. The time goes beside the bubble rather than inside it. */
 .record-mine {
   align-self: flex-end;
-  background: var(--accent-soft);
+  flex-direction: row;
 }
 
-.record-mine:hover {
+.record-mine .record-bubble:hover {
   background: var(--accent-soft);
   filter: brightness(0.97);
 }
 
-.record-mine .record-head {
-  justify-content: flex-end;
-}
-
-.record-head {
+.record-meta {
   display: flex;
   align-items: baseline;
   gap: 8px;
-  margin-bottom: 3px;
+  flex-shrink: 0;
+}
+
+.record-mine .record-meta {
+  order: -1;
+}
+
+.record-bubble {
+  padding: 8px 10px;
+  border-radius: 8px;
+  position: relative;
+  min-width: 0;
+}
+
+.record-mine .record-bubble {
+  background: var(--accent-soft);
 }
 
 .record-who {

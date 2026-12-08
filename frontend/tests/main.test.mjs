@@ -151,15 +151,18 @@ function extractConst(name) {
 
 {
   // The side a record is on says whose it is, so your own records carry no
-  // name label. They are marked so the stylesheet can put them on the right.
+  // name label. They are marked so the stylesheet can put them on the right,
+  // and their time sits beside the bubble rather than inside it.
   assert.match(source, /const mine = rec\.origin === state\.status\?\.nodeId;/);
   assert.match(source, /if \(mine\) wrap\.classList\.add\("record-mine"\);/);
   assert.match(source, /if \(!mine\) \{/);
   assert.match(css, /\.record-mine \{/);
   assert.match(css, /align-self: flex-end/);
+  assert.match(css, /\.record-mine \.record-meta \{\s*order: -1;/);
 
-  // Run the renderer against a fake DOM: your own records, tombstones
-  // included, carry only the time; the other side carries a name.
+  // Run the renderer against a fake DOM: the time lives in the meta line,
+  // which is a sibling of the bubble, so on your own records it sits beside
+  // the bubble instead of above it.
   const parts = extract("renderRecord");
   const fake = (tag) => {
     const e = {
@@ -183,19 +186,35 @@ function extractConst(name) {
     () => {}, () => {}, () => {}, { open() {} }
   );
 
-  const headOf = (rec) => render(rec).children[0].children.map((c) => c.textContent);
+  // The meta line is the first child, the bubble the second, and the time
+  // is in the meta line, not in the bubble.
+  const partsOf = (rec) => {
+    const out = render(rec);
+    const meta = out.children.find((c) => /record-meta/.test(c.className));
+    const bubble = out.children.find((c) => /record-bubble/.test(c.className));
+    return {
+      className: out.className,
+      meta: meta ? meta.children.map((c) => c.textContent) : null,
+      bubbleHasTime: bubble
+        ? bubble.children.some((c) => /record-time/.test(c.className || ""))
+        : null,
+    };
+  };
 
-  // Mine: on the right, no name, even when it is a tombstone.
+  // Mine: on the right, no name, time outside the bubble, even for a
+  // tombstone.
   for (const kind of ["text", "delete"]) {
-    const out = render({ id: "me:1", origin: "me", kind, at: 0, body: "me:1" });
-    assert.match(out.className, /record-mine/, `a ${kind} of mine is not on the right`);
-    assert.deepEqual(headOf({ id: "me:1", origin: "me", kind, at: 0, body: "me:1" }), ["10:00"]);
+    const p = partsOf({ id: "me:1", origin: "me", kind, at: 0, body: "me:1" });
+    assert.match(p.className, /record-mine/, `a ${kind} of mine is not on the right`);
+    assert.deepEqual(p.meta, ["10:00"]);
+    assert.equal(p.bubbleHasTime, false, `the time is inside the bubble on my ${kind}`);
   }
 
-  // Theirs: on the left, with a name.
-  const theirClass = render({ id: "other:1", origin: "other", kind: "text", at: 0, body: "x" }).className;
-  assert.doesNotMatch(theirClass, /record-mine/);
-  assert.deepEqual(headOf({ id: "other:1", origin: "other", kind: "text", at: 0, body: "x" }), ["同事", "10:00"]);
+  // Theirs: on the left, with a name, time in the meta line above.
+  const theirs = partsOf({ id: "other:1", origin: "other", kind: "text", at: 0, body: "x" });
+  assert.doesNotMatch(theirs.className, /record-mine/);
+  assert.deepEqual(theirs.meta, ["同事", "10:00"]);
+  assert.equal(theirs.bubbleHasTime, false);
 }
 
 // --- the theme rules still hold ---
