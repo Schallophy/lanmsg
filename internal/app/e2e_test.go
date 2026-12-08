@@ -136,6 +136,13 @@ func TestADeletionReachesTheOtherNode(t *testing.T) {
 	}
 
 	// The tombstone must arrive, and the content must be gone with it.
+	//
+	// Wait for both together rather than for the tombstone alone: the
+	// records arrive in whatever order the sync picked, so a tombstone can
+	// be in the store a moment before the record it names has been swept.
+	// That window is the eventual consistency the log promises, not a bug,
+	// and checking the content the instant a tombstone shows up catches it
+	// mid-flight.
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		recs, _ := bobStore.Records(ctx, 100)
@@ -146,16 +153,19 @@ func TestADeletionReachesTheOtherNode(t *testing.T) {
 			}
 		}
 		if tombstone {
+			swept := true
 			for _, rec := range recs {
 				if rec.ID == records[0].ID && len(rec.Body) != 0 {
-					t.Fatalf("the content survived on bob: %q", rec.Body)
+					swept = false
 				}
 			}
-			return
+			if swept {
+				return
+			}
 		}
-		time.Sleep(100 * time.Millisecond)
+		time.Sleep(50 * time.Millisecond)
 	}
-	t.Fatal("the tombstone never arrived")
+	t.Fatal("the tombstone never arrived, or the content never went away")
 }
 
 // waitFor waits for a condition to hold.

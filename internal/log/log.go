@@ -56,9 +56,12 @@ type Service struct {
 	deleteBatch []record.Target
 	deleteTimer *time.Timer
 	// deleteDelay is how long a batch waits after the last deletion before
-	// it is written. It is a field rather than a constant so that a test can
-	// make it long and not depend on the clock.
+	// it is written.
 	deleteDelay time.Duration
+	// newTimer arms the batch timer. It is a field so a test can drive the
+	// timer by hand instead of sleeping, which is the only way to test a
+	// deadline without depending on how fast the machine is.
+	newTimer    func(time.Duration, func()) *time.Timer
 	onTombstone func(record.Record)
 	// batchMu guards the batch and the timer, separately from mu so that a
 	// flush does not have to hold the log lock while it writes.
@@ -84,9 +87,12 @@ type Options struct {
 	// read, never to write.
 	OldSecrets [][]byte
 	// DeleteBatchDelay overrides how long a run of deletions is collected.
-	// Zero means DefaultDeleteBatchDelay. It exists so a test can hold a
-	// batch open without racing the clock.
+	// Zero means DefaultDeleteBatchDelay.
 	DeleteBatchDelay time.Duration
+	// DeleteTimer arms the batch timer. It is unexported in spirit: it
+	// exists for tests, which pass a fake so they never race the clock.
+	// Nil means time.AfterFunc.
+	DeleteTimer func(time.Duration, func()) *time.Timer
 }
 
 // New creates a log service.
@@ -115,6 +121,10 @@ func New(opts Options) (*Service, error) {
 	if delay <= 0 {
 		delay = DefaultDeleteBatchDelay
 	}
+	timer := opts.DeleteTimer
+	if timer == nil {
+		timer = time.AfterFunc
+	}
 	return &Service{
 		store:       opts.Store,
 		id:          opts.Identity,
@@ -122,6 +132,7 @@ func New(opts Options) (*Service, error) {
 		seq:         seq,
 		pending:     map[string][]record.Target{},
 		deleteDelay: delay,
+		newTimer:    timer,
 	}, nil
 }
 
@@ -238,7 +249,7 @@ func (s *Service) queueDelete(target record.Target) {
 	if s.deleteTimer != nil {
 		s.deleteTimer.Stop()
 	}
-	s.deleteTimer = time.AfterFunc(s.deleteDelay, func() {
+	s.deleteTimer = s.newTimer(s.deleteDelay, func() {
 		s.flushDeletes(context.Background())
 	})
 	s.batchMu.Unlock()
