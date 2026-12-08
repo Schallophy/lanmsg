@@ -209,6 +209,7 @@ lanmsg/
 │   │   ├── main.go      应用装配
 │   │   ├── service.go   前端可调用的服务层
 │   │   └── frontend/    前端资源（go:embed）
+│   │       └── dist/    窗口、record.js（渲染）、showcase.html（形态预览）
 │   └── lanmsg-node/     无界面节点，用于测试
 ├── internal/
 │   ├── protocol/        帧格式与消息类型
@@ -225,6 +226,19 @@ lanmsg/
 │   └── app/             业务逻辑
 └── docs/adr/            关键决策记录
 ```
+
+## 前端预览
+
+改样式时，`showcase.html` 把各种消息形态摆在一页里：双方文字、边界文本、图片、文件、删除、连续消息、空状态。它用同一份 `record.js` 和 `style.css` 渲染，所以看到的就是窗口里的样子。
+
+直接双击打开，或者：
+
+```sh
+cd cmd/lanmsg/frontend/dist && python3 -m http.server 8099
+# 打开 http://127.0.0.1:8099/showcase.html
+```
+
+它不连后端，消息是写死的，按钮点了没反应——只用来对照样式。
 
 ## 技术栈
 

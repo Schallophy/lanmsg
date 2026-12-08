@@ -1,0 +1,379 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>lanmsg · 消息形态展示</title>
+  <script>
+    try {
+      var t = localStorage.getItem("lanmsg.theme");
+      if (t === "light" || t === "dark") {
+        document.documentElement.setAttribute("data-theme", t);
+      }
+    } catch (e) {}
+  </script>
+  <link rel="stylesheet" href="style.css" />
+  <style>
+    /* Only the showcase's own frame lives here. Every record below is drawn
+       by record.js with the real stylesheet, so what you see is the window. */
+    body {
+      background: var(--bg);
+      color: var(--text);
+    }
+    .demo-wrap {
+      max-width: 900px;
+      margin: 0 auto;
+      padding: 24px 20px 80px;
+    }
+    .demo-title {
+      font-size: 18px;
+      font-weight: 600;
+      margin: 0 0 4px;
+    }
+    .demo-sub {
+      font-size: 13px;
+      color: var(--text-dim);
+      margin: 0 0 24px;
+    }
+    .demo-section {
+      margin: 0 0 28px;
+    }
+    .demo-section > h2 {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text-dim);
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      margin: 0 0 8px;
+      padding-bottom: 6px;
+      border-bottom: 1px solid var(--border);
+    }
+    .demo-note {
+      font-size: 12px;
+      color: var(--text-dim);
+      margin: 0 0 10px;
+      line-height: 1.6;
+    }
+    /* A log column, the same shape as the window's: the records inside are
+       laid out by style.css, not by the showcase. */
+    .demo-log {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      padding: 12px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+    }
+    .demo-log.narrow {
+      max-width: 520px;
+    }
+    .demo-tools {
+      position: fixed;
+      top: 14px;
+      right: 18px;
+      display: flex;
+      gap: 6px;
+      z-index: 10;
+    }
+    .demo-tools button {
+      border: 1px solid var(--border);
+      background: var(--panel);
+      color: var(--text-dim);
+      font-size: 12px;
+      padding: 4px 10px;
+      border-radius: 6px;
+      cursor: pointer;
+      font-family: inherit;
+    }
+    .demo-tools button.active {
+      background: var(--accent-soft);
+      color: var(--text);
+    }
+    .demo-hint {
+      font-size: 11px;
+      color: var(--text-dim);
+      margin-top: 6px;
+    }
+  </style>
+</head>
+<body>
+  <div class="demo-tools">
+    <button data-theme-value="system">跟随系统</button>
+    <button data-theme-value="light">浅色</button>
+    <button data-theme-value="dark">深色</button>
+  </div>
+
+  <div class="demo-wrap">
+    <h1 class="demo-title">消息形态展示</h1>
+    <p class="demo-sub">
+      下面每一行都由真实的 <code>record.js</code> 和 <code>style.css</code> 渲染。
+      把鼠标移到消息上，可以看到工具栏。
+    </p>
+
+    <section class="demo-section">
+      <h2>文字 · 双方</h2>
+      <p class="demo-note">
+        本机在右、时间在气泡左侧；对方在左、名字在上。位置本身就说明是谁。
+      </p>
+      <div class="demo-log" id="log-basic"></div>
+    </section>
+
+    <section class="demo-section">
+      <h2>文字 · 边界情况</h2>
+      <p class="demo-note">
+        单字、长句、多行、纯 emoji、超长无空格串（URL、哈希）。长内容要在气泡里换行，
+        不能把气泡撑出列宽。
+      </p>
+      <div class="demo-log" id="log-text"></div>
+    </section>
+
+    <section class="demo-section">
+      <h2>图片</h2>
+      <p class="demo-note">
+        图片和文字可以同一条；只有图片时气泡应贴合图片。竖图、横图、大图。
+      </p>
+      <div class="demo-log" id="log-image"></div>
+    </section>
+
+    <section class="demo-section">
+      <h2>文件</h2>
+      <p class="demo-note">
+        文件名过长时要省略而不是撑破；大小在名字后面。
+      </p>
+      <div class="demo-log" id="log-file"></div>
+    </section>
+
+    <section class="demo-section">
+      <h2>删除</h2>
+      <p class="demo-note">
+        被删的消息从时间线消失，不留占位。「删除」过滤器里只看到墓碑本身，
+        它跟主人同一边。
+      </p>
+      <div class="demo-log" id="log-delete"></div>
+    </section>
+
+    <section class="demo-section">
+      <h2>连续消息</h2>
+      <p class="demo-note">
+        同一个人连发几条时的节奏：行距是否合适，气泡会不会粘在一起。
+      </p>
+      <div class="demo-log narrow" id="log-run"></div>
+    </section>
+
+    <section class="demo-section">
+      <h2>长日志的提示</h2>
+      <p class="demo-note">日志被截断时顶部的说明。</p>
+      <div class="demo-log" id="log-note"></div>
+    </section>
+
+    <section class="demo-section">
+      <h2>空状态</h2>
+      <p class="demo-note">没有记录，或筛选没有命中。</p>
+      <div class="demo-log" id="log-empty"></div>
+      <div class="demo-log" id="log-empty-filter" style="margin-top:8px"></div>
+    </section>
+
+    <p class="demo-hint">
+      这个页面不连后端：消息是写死的，按钮点了没反应。它只用来对照样式。
+    </p>
+  </div>
+
+  <script type="module">
+    import { renderRecord } from "./record.js";
+
+    // The reader is this node, so "本机" rows come out on the right.
+    const ME = "me";
+    const THEM = "them";
+
+    const names = {
+      [ME]: "我的Mac",
+      [THEM]: "同事的Win",
+    };
+
+    const ctx = {
+      mineOf: (rec) => rec.origin === ME,
+      nameOf: (id) => names[id] || id,
+      formatTime: (ms) => (ms ? new Date(ms).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" }) : ""),
+      formatSize: (bytes) => {
+        if (!bytes) return "0 B";
+        const units = ["B", "KB", "MB", "GB"];
+        let i = 0;
+        let n = bytes;
+        while (n >= 1024 && i < units.length - 1) {
+          n /= 1024;
+          i++;
+        }
+        return `${n.toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
+      },
+      copyText: () => {},
+      deleteRecord: () => {},
+      revealFile: () => {},
+      open: () => {},
+    };
+
+    // A tiny inline image, so the page needs no files.
+    const dot = (w, h, color) =>
+      "data:image/svg+xml;utf8," +
+      encodeURIComponent(
+        `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"><rect width="100%" height="100%" fill="${color}"/><text x="50%" y="50%" fill="#fff" font-size="16" text-anchor="middle" dominant-baseline="middle" font-family="sans-serif">${w}×${h}</text></svg>`
+      );
+
+    const at = Date.now();
+
+    // fill draws a list of records into a log column.
+    function fill(id, records) {
+      const host = document.getElementById(id);
+      for (const rec of records) {
+        host.appendChild(renderRecord(rec, ctx));
+      }
+    }
+
+    const text = (origin, body, seq = 1, extra = {}) => ({
+      id: `${origin}:${seq}`,
+      origin,
+      kind: "text",
+      body,
+      at,
+      files: [],
+      ...extra,
+    });
+
+    fill("log-basic", [
+      text(THEM, "刚看到你发的会议纪要，下周三上线没问题", 1),
+      text(ME, "好，那我今天把发布检查表补完", 2),
+      text(THEM, "顺便问一下，Windows 那台更新了吗？", 3),
+      text(ME, "更新了，现在两边都能看到彼此", 4),
+    ]);
+
+    fill("log-text", [
+      text(THEM, "好", 1),
+      text(ME, "这是一条比较长的消息，用来看看换行之后气泡的形状。中文大概每行四十来字就要折行了，不然一行太长读起来眼睛会累。所以气泡最大宽度限制在列宽的百分之七十八。", 2),
+      text(THEM, "第一行\n第二行\n第三行，看看多行文本的行距", 3),
+      text(ME, "🎉🎉🎉", 4),
+      text(THEM, "https://github.com/Schallophy/lanmsg/blob/main/docs/adr/0006-tombstone-compaction.md", 5),
+      text(ME, "06e6c3845f6c7e2f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f", 6),
+    ]);
+
+    fill("log-image", [
+      {
+        id: `${THEM}:10`,
+        origin: THEM,
+        kind: "text",
+        body: "截图给你看",
+        at,
+        files: [{ id: "h1", name: "screenshot.png", mime: "image/png", size: 48213, imageUrl: dot(320, 200, "#3b6fd4") }],
+      },
+      {
+        id: `${ME}:11`,
+        origin: ME,
+        kind: "text",
+        body: "",
+        at,
+        files: [{ id: "h2", name: "photo.jpg", mime: "image/jpeg", size: 120000, imageUrl: dot(180, 320, "#2ea043") }],
+      },
+      {
+        id: `${THEM}:12`,
+        origin: THEM,
+        kind: "text",
+        body: "大图",
+        at,
+        files: [{ id: "h3", name: "big.png", mime: "image/png", size: 900000, imageUrl: dot(900, 300, "#d4483b") }],
+      },
+    ]);
+
+    fill("log-file", [
+      {
+        id: `${THEM}:20`,
+        origin: THEM,
+        kind: "file",
+        body: "release-notes.pdf",
+        at,
+        files: [{ id: "h4", name: "release-notes.pdf", mime: "application/pdf", size: 234567 }],
+      },
+      {
+        id: `${ME}:21`,
+        origin: ME,
+        kind: "file",
+        body: "lanmsg-0.2.0-windows-amd64.zip",
+        at,
+        files: [{ id: "h5", name: "lanmsg-0.2.0-windows-amd64.zip", mime: "application/zip", size: 12582912 }],
+      },
+      {
+        id: `${THEM}:22`,
+        origin: THEM,
+        kind: "file",
+        body: "a-very-long-file-name-that-should-not-break-the-bubble-at-all-really-truly.docx",
+        at,
+        files: [{
+          id: "h6",
+          name: "a-very-long-file-name-that-should-not-break-the-bubble-at-all-really-truly.docx",
+          mime: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+          size: 8192,
+        }],
+      },
+    ]);
+
+    // A deleted record is filtered out before it ever reaches the renderer,
+    // the way visibleRecords does it. Only the tombstones show here.
+    fill("log-delete", [
+      { id: `${ME}:31`, origin: ME, kind: "delete", body: `${ME}:30`, at, files: [] },
+      { id: `${THEM}:32`, origin: THEM, kind: "delete", body: `${THEM}:29`, at, files: [] },
+    ]);
+
+    fill("log-run", [
+      text(THEM, "在吗", 40),
+      text(THEM, "有个问题", 41),
+      text(THEM, "打包之后 Windows 上起不来", 42),
+      text(ME, "报什么错？", 43),
+      text(THEM, "就是双击没反应，进程里也没有", 44),
+      text(THEM, "日志是空的", 45),
+      text(ME, "可能是 -H windowsgui 让 stderr 没了，我看看", 46),
+    ]);
+
+    // The log-note and empty states are drawn by main.js, not record.js, so
+    // they are spelled out here with the same classes.
+    {
+      const host = document.getElementById("log-note");
+      const note = document.createElement("div");
+      note.className = "log-note";
+      note.textContent = "只显示最近 1000 条";
+      host.appendChild(note);
+      host.appendChild(renderRecord(text(THEM, "更早的记录没有显示", 50), ctx));
+    }
+    {
+      const host = document.getElementById("log-empty");
+      const empty = document.createElement("div");
+      empty.className = "empty-state";
+      empty.textContent = "还没有记录";
+      host.appendChild(empty);
+    }
+    {
+      const host = document.getElementById("log-empty-filter");
+      const empty = document.createElement("div");
+      empty.className = "empty-state";
+      empty.textContent = "没有符合条件的记录";
+      host.appendChild(empty);
+    }
+
+    // Theme buttons, the same behaviour as the window's.
+    for (const btn of document.querySelectorAll(".demo-tools button")) {
+      btn.onclick = () => {
+        const theme = btn.dataset.themeValue;
+        if (theme === "system") document.documentElement.removeAttribute("data-theme");
+        else document.documentElement.setAttribute("data-theme", theme);
+        for (const b of document.querySelectorAll(".demo-tools button")) {
+          b.classList.toggle("active", b === btn);
+        }
+      };
+    }
+    // Mark the active theme on load.
+    {
+      const saved = document.documentElement.getAttribute("data-theme") || "system";
+      for (const b of document.querySelectorAll(".demo-tools button")) {
+        b.classList.toggle("active", b.dataset.themeValue === saved);
+      }
+    }
+  </script>
+</body>
+</html>

@@ -11,16 +11,22 @@ import assert from "node:assert/strict";
 const here = dirname(fileURLToPath(import.meta.url));
 const distDir = join(here, "..", "..", "cmd", "lanmsg", "frontend", "dist");
 const source = readFileSync(join(distDir, "main.js"), "utf8");
+// The record renderer lives in its own module so the showcase page can use
+// the same code. Tests that look for it read this instead.
+const recordSrc = readFileSync(join(distDir, "record.js"), "utf8");
 const css = readFileSync(join(distDir, "style.css"), "utf8");
 const html = readFileSync(join(distDir, "index.html"), "utf8");
 
 // Pull the pure functions out of the module. They are declared as top-level
 // function expressions, so they can be evaluated in isolation.
-function extract(name) {
-  const re = new RegExp(`^function ${name}\\([\\s\\S]*?\\n\\}`, "m");
-  const m = source.match(re);
-  if (!m) throw new Error(`could not find ${name} in main.js`);
-  return m[0];
+function extract(name, from = source, file = "main.js") {
+  // The function may be exported from its module.
+  const re = new RegExp(`^(?:export )?function ${name}\\([^)]*\\)\\s*\\{[\\s\\S]*?\\n\\}`, "m");
+  const m = from.match(re);
+  if (!m) throw new Error(`could not find ${name} in ${file}`);
+  // Drop the export keyword: the extracted text is evaluated as a plain
+  // function body.
+  return m[0].replace(/^export /, "");
 }
 
 function extractConst(name) {
@@ -142,8 +148,8 @@ function extractConst(name) {
   // A tombstone's own row is bookkeeping and stays hidden unless the delete
   // filter is what was asked for.
   assert.match(source, /if \(!state\.activeKind && r\.kind === "delete"\) return false;/);
-  assert.match(source, /if \(rec\.kind === "delete"\)/);
-  assert.match(source, /删除了一条记录/);
+  assert.match(recordSrc, /if \(rec\.kind === "delete"\)/);
+  assert.match(recordSrc, /删除了一条记录/);
   assert.match(css, /\.record-tombstone/);
 }
 
@@ -153,9 +159,9 @@ function extractConst(name) {
   // The side a record is on says whose it is, so your own records carry no
   // name label. They are marked so the stylesheet can put them on the right,
   // and their time sits beside the bubble rather than inside it.
-  assert.match(source, /const mine = rec\.origin === state\.status\?\.nodeId;/);
-  assert.match(source, /if \(mine\) wrap\.classList\.add\("record-mine"\);/);
-  assert.match(source, /if \(!mine\) \{/);
+  assert.match(source, /mineOf: \(r\) => r\.origin === state\.status\?\.nodeId/);
+  assert.match(recordSrc, /if \(mine\) wrap\.classList\.add\("record-mine"\);/);
+  assert.match(recordSrc, /if \(!mine\) \{/);
   assert.match(css, /\.record-mine \{/);
   assert.match(css, /align-self: flex-end/);
   assert.match(css, /\.record-mine \.record-meta \{\s*order: -1;/);
@@ -163,7 +169,7 @@ function extractConst(name) {
   // Run the renderer against a fake DOM: the time lives in the meta line,
   // which is a sibling of the bubble, so on your own records it sits beside
   // the bubble instead of above it.
-  const parts = extract("renderRecord");
+  const parts = extract("renderRecord", recordSrc, "record.js");
   const fake = (tag) => {
     const e = {
       tagName: tag, className: "", children: [], textContent: "", title: "",
@@ -174,22 +180,25 @@ function extractConst(name) {
     return e;
   };
   const scope = new Function(
-    "document", "state", "nodeName", "formatTime", "formatSize",
-    "copyText", "deleteRecord", "revealFile", "window",
+    "document",
     `${parts}\n return renderRecord;`
   );
-  const render = scope(
-    { createElement: fake },
-    { status: { nodeId: "me" }, peers: [{ id: "other", name: "同事" }] },
-    (o) => (o === "other" ? "同事" : o),
-    () => "10:00", () => "1 KB",
-    () => {}, () => {}, () => {}, { open() {} }
-  );
+  const render = scope({ createElement: fake });
+  const ctx = {
+    mineOf: (r) => r.origin === "me",
+    nameOf: (o) => (o === "other" ? "同事" : o),
+    formatTime: () => "10:00",
+    formatSize: () => "1 KB",
+    copyText: () => {},
+    deleteRecord: () => {},
+    revealFile: () => {},
+    open: () => {},
+  };
 
   // The meta line is the first child, the bubble the second, and the time
   // is in the meta line, not in the bubble.
   const partsOf = (rec) => {
-    const out = render(rec);
+    const out = render(rec, ctx);
     const meta = out.children.find((c) => /record-meta/.test(c.className));
     const bubble = out.children.find((c) => /record-bubble/.test(c.className));
     return {
@@ -226,6 +235,21 @@ function extractConst(name) {
   const lightAt = css.indexOf(':root[data-theme="light"]');
   assert.ok(mediaAt > -1, "the media query is missing");
   assert.ok(lightAt > mediaAt, "the light block must come after the media query");
+}
+
+// --- the showcase page draws with the real renderer ---
+
+{
+  const showcase = readFileSync(join(distDir, "showcase.html"), "utf8");
+  // It must use the same renderer and stylesheet as the window, or it will
+  // drift and stop being a useful preview.
+  assert.match(showcase, /from "\.\/record\.js"/);
+  assert.match(showcase, /href="style\.css"/);
+  assert.match(showcase, /renderRecord\(rec, ctx\)/);
+  // Every record shape the window can show has a section.
+  for (const id of ["log-basic", "log-text", "log-image", "log-file", "log-delete", "log-run"]) {
+    assert.match(showcase, new RegExp(`id="${id}"`), `the showcase has no ${id} section`);
+  }
 }
 
 console.log("frontend tests passed");

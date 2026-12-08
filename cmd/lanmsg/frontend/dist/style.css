@@ -380,11 +380,8 @@ body {
   display: flex;
   align-items: flex-end;
   gap: 8px;
-  padding: 8px 10px;
-  border-radius: 8px;
-  border: 1px solid transparent;
-  /* A record never spans the full width: the column is wide, and a line of
-     text that long is hard to read. */
+  /* The row itself carries no padding or tint: the bubble is the visible
+     thing, and padding here would double up with the bubble's own. */
   max-width: 78%;
   /* The toolbar is placed against the record rather than after it, so that
      it does not hold a gap open under every record on the way past. */
@@ -392,16 +389,17 @@ body {
 }
 
 /* The far side's records read top to bottom: name and time, then the
-   bubble. */
+   bubble. They shrink to their content rather than filling the column. */
 .record:not(.record-mine) {
   flex-direction: column;
   align-items: flex-start;
+  align-self: flex-start;
 }
 
 /* The hover tint belongs to the bubble, not to the row: the row holds the
    time too, and tinting that would read as part of the message. */
-.record-bubble:hover {
-  background: var(--panel-alt);
+.record:not(.record-mine) .record-bubble:hover {
+  filter: brightness(0.97);
 }
 
 /* Your own records sit on the right, so the side a record is on says who
@@ -428,14 +426,21 @@ body {
 }
 
 .record-bubble {
-  padding: 8px 10px;
-  border-radius: 8px;
+  padding: 7px 11px;
+  border-radius: 9px;
   position: relative;
   min-width: 0;
+  max-width: 100%;
 }
 
 .record-mine .record-bubble {
   background: var(--accent-soft);
+}
+
+/* The far side gets a bubble too, in the quieter panel colour: without one
+   the message reads as loose text next to a coloured bubble. */
+.record:not(.record-mine) .record-bubble {
+  background: var(--panel-alt);
 }
 
 .record-who {
@@ -454,6 +459,9 @@ body {
   font-size: 13px;
   line-height: 1.55;
   word-break: break-word;
+  /* A long unbroken string — a URL, a hash — must wrap rather than push the
+     bubble wider than the column. */
+  overflow-wrap: anywhere;
   white-space: pre-wrap;
   display: flex;
   flex-wrap: wrap;
@@ -461,11 +469,22 @@ body {
   gap: 8px;
 }
 
+/* Text with pictures stacks: the caption sits above the image, not beside
+   it. */
+.record-body-stacked {
+  flex-direction: column;
+  align-items: flex-start;
+}
+
 .record-body img {
-  max-width: 340px;
+  max-width: 100%;
+  max-height: 360px;
+  width: auto;
+  height: auto;
+  object-fit: contain;
   border-radius: 6px;
   display: block;
-  margin-top: 6px;
+  margin-top: 4px;
   cursor: zoom-in;
 }
 
@@ -478,6 +497,11 @@ body {
   cursor: pointer;
   text-decoration: underline;
   text-underline-offset: 2px;
+  /* A long name is cut rather than allowed to widen the bubble. */
+  max-width: 320px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .file-size {
@@ -494,13 +518,16 @@ body {
   font-family: var(--mono);
 }
 
+/* The toolbar sits beside the bubble, in the column's free space: to the
+   right of a far-side record, to the left of your own. It is kept inside
+   the row's height so that it cannot cover the record below. */
 .record-toolbar {
   display: flex;
   gap: 6px;
   position: absolute;
-  top: 100%;
-  left: 10px;
-  margin-top: 2px;
+  top: 50%;
+  transform: translateY(-50%);
+  left: calc(100% + 8px);
   opacity: 0;
   pointer-events: none;
   transition: opacity 0.12s;
@@ -509,7 +536,7 @@ body {
 
 .record-mine .record-toolbar {
   left: auto;
-  right: 10px;
+  right: calc(100% + 8px);
 }
 
 .record:hover .record-toolbar {
@@ -526,6 +553,10 @@ body {
   border-radius: 5px;
   cursor: pointer;
   font-family: inherit;
+  /* The button sits in the column's free space, which can be narrow: it
+     must not wrap its own label. */
+  white-space: nowrap;
+  flex: 0 0 auto;
 }
 
 .msg-tool:hover {
