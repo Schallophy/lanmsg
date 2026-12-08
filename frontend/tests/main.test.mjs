@@ -62,7 +62,6 @@ function extractConst(name) {
      return nodeName;`
   );
   const fn = scope({ status: { nodeId: "me" }, peers: [{ id: "other", name: "Win-Dev" }] });
-  assert.equal(fn("me"), "本机");
   assert.equal(fn("other"), "Win-Dev");
   assert.equal(fn("unknown"), "unknown");
 }
@@ -146,6 +145,57 @@ function extractConst(name) {
   assert.match(source, /if \(rec\.kind === "delete"\)/);
   assert.match(source, /删除了一条记录/);
   assert.match(css, /\.record-tombstone/);
+}
+
+// --- your own records sit on the right, with no name ---
+
+{
+  // The side a record is on says whose it is, so your own records carry no
+  // name label. They are marked so the stylesheet can put them on the right.
+  assert.match(source, /const mine = rec\.origin === state\.status\?\.nodeId;/);
+  assert.match(source, /if \(mine\) wrap\.classList\.add\("record-mine"\);/);
+  assert.match(source, /if \(!mine\) \{/);
+  assert.match(css, /\.record-mine \{/);
+  assert.match(css, /align-self: flex-end/);
+
+  // Run the renderer against a fake DOM: your own records, tombstones
+  // included, carry only the time; the other side carries a name.
+  const parts = extract("renderRecord");
+  const fake = (tag) => {
+    const e = {
+      tagName: tag, className: "", children: [], textContent: "", title: "",
+      classList: { add: (c) => { e.className += (e.className ? " " : "") + c; } },
+      appendChild(c) { e.children.push(c); return c; },
+      get childNodes() { return e.children; },
+    };
+    return e;
+  };
+  const scope = new Function(
+    "document", "state", "nodeName", "formatTime", "formatSize",
+    "copyText", "deleteRecord", "revealFile", "window",
+    `${parts}\n return renderRecord;`
+  );
+  const render = scope(
+    { createElement: fake },
+    { status: { nodeId: "me" }, peers: [{ id: "other", name: "同事" }] },
+    (o) => (o === "other" ? "同事" : o),
+    () => "10:00", () => "1 KB",
+    () => {}, () => {}, () => {}, { open() {} }
+  );
+
+  const headOf = (rec) => render(rec).children[0].children.map((c) => c.textContent);
+
+  // Mine: on the right, no name, even when it is a tombstone.
+  for (const kind of ["text", "delete"]) {
+    const out = render({ id: "me:1", origin: "me", kind, at: 0, body: "me:1" });
+    assert.match(out.className, /record-mine/, `a ${kind} of mine is not on the right`);
+    assert.deepEqual(headOf({ id: "me:1", origin: "me", kind, at: 0, body: "me:1" }), ["10:00"]);
+  }
+
+  // Theirs: on the left, with a name.
+  const theirClass = render({ id: "other:1", origin: "other", kind: "text", at: 0, body: "x" }).className;
+  assert.doesNotMatch(theirClass, /record-mine/);
+  assert.deepEqual(headOf({ id: "other:1", origin: "other", kind: "text", at: 0, body: "x" }), ["同事", "10:00"]);
 }
 
 // --- the theme rules still hold ---

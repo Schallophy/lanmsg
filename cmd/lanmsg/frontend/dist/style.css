@@ -378,10 +378,32 @@ body {
   padding: 8px 10px;
   border-radius: 8px;
   border: 1px solid transparent;
+  /* A record never spans the full width: the column is wide, and a line of
+     text that long is hard to read. */
+  max-width: 78%;
+  /* The toolbar is placed against the record rather than after it, so that
+     it does not hold a gap open under every record on the way past. */
+  position: relative;
 }
 
 .record:hover {
   background: var(--panel-alt);
+}
+
+/* Your own records sit on the right, so the side a record is on says who
+   wrote it. The bubble is the same shape as the far side's, mirrored. */
+.record-mine {
+  align-self: flex-end;
+  background: var(--accent-soft);
+}
+
+.record-mine:hover {
+  background: var(--accent-soft);
+  filter: brightness(0.97);
+}
+
+.record-mine .record-head {
+  justify-content: flex-end;
 }
 
 .record-head {
@@ -450,13 +472,24 @@ body {
 .record-toolbar {
   display: flex;
   gap: 6px;
-  margin-top: 4px;
+  position: absolute;
+  top: 100%;
+  left: 10px;
+  margin-top: 2px;
   opacity: 0;
+  pointer-events: none;
   transition: opacity 0.12s;
+  z-index: 1;
+}
+
+.record-mine .record-toolbar {
+  left: auto;
+  right: 10px;
 }
 
 .record:hover .record-toolbar {
   opacity: 1;
+  pointer-events: auto;
 }
 
 .msg-tool {

@@ -170,8 +170,9 @@ function errorText(err) {
 
 // ---------- rendering ----------
 
+// nodeName is what to call another node. Your own records never ask: they
+// are the ones on the right, and they carry no name.
 function nodeName(origin) {
-  if (origin === state.status?.nodeId) return "本机";
   const peer = state.peers.find((p) => p.id === origin);
   return peer ? peer.name || origin : origin;
 }
@@ -341,22 +342,31 @@ function renderMessages() {
 }
 
 function renderRecord(rec) {
+  // Your own records sit on the right. Which side they are on says whose
+  // they are, so they carry no name.
+  const mine = rec.origin === state.status?.nodeId;
+
   const wrap = document.createElement("div");
   wrap.className = "record";
+  if (mine) wrap.classList.add("record-mine");
   if (rec.kind === "delete") wrap.classList.add("record-tombstone");
 
   const head = document.createElement("div");
   head.className = "record-head";
 
-  const who = document.createElement("span");
-  who.className = "record-who";
-  who.textContent = nodeName(rec.origin);
+  // A tombstone is a note about something gone, and it sits on its owner's
+  // side like everything else. Only the other side needs a name.
+  if (!mine) {
+    const who = document.createElement("span");
+    who.className = "record-who";
+    who.textContent = nodeName(rec.origin);
+    head.appendChild(who);
+  }
 
   const time = document.createElement("span");
   time.className = "record-time";
   time.textContent = formatTime(rec.at);
 
-  head.appendChild(who);
   head.appendChild(time);
 
   const body = document.createElement("div");
@@ -411,7 +421,7 @@ function renderRecord(rec) {
     toolbar.appendChild(copyBtn);
   }
 
-  if (rec.origin === state.status?.nodeId && rec.kind !== "delete") {
+  if (mine && rec.kind !== "delete") {
     const delBtn = document.createElement("button");
     delBtn.className = "msg-tool";
     delBtn.textContent = "删除";
