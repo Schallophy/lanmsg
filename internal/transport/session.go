@@ -453,7 +453,10 @@ func Dial(ctx context.Context, addr string, sec *secret.Secret, me HandshakeInfo
 	peer, clientNonce, serverNonce, err := clientHandshake(conn, sec, me, onPending)
 	if err != nil {
 		conn.Close()
-		return nil, HandshakeInfo{}, err
+		// Keep the peer: a key mismatch still tells the caller which node
+		// answered and which log it is in, and that is what lets a node
+		// found on the tailnet be registered as "there, but in another log".
+		return nil, peer, err
 	}
 	s, err := newSession(conn, sec, true, clientNonce, serverNonce)
 	if err != nil {

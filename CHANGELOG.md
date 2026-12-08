@@ -27,6 +27,7 @@
 - 首次连接确认弹窗，允许后记住该节点
 - 手动填地址连接：mDNS 被屏蔽（如 Tailscale 网络扩展、访客 Wi-Fi）时的兜底
 - UDP 子网广播发现：mDNS 的组播被拦时仍能发现节点
+- Tailscale 网络发现：读 `tailscale status` 拿在线节点地址逐个探测。Tailscale 网卡是 /32 点对点链路，mDNS 和广播都到不了
 - 系统剪贴板互通：纯文本与图片
 - 「收到即复制」开关，默认关闭
 - 消息存 SQLite，附件按内容哈希存储，同一份内容只占一份磁盘
@@ -60,6 +61,7 @@
 - 两台机器同时请求配对时互相采用对方的密钥，最后密钥不同但都以为成功了
 - `New()` 里 `pairing` map 初始化丢失，配对路径直接 panic
 - `Options.Port` 从未被使用，指定端口不生效
+- `Dial` 在密钥不匹配时把已经拿到的对方信息丢掉了，调用方无法知道对面是谁
 - `onPeerDiscovered` 在持有写锁时调用 `HasSecret`（要读锁），自死锁，导致发现的节点永远不出现在列表里
 - `Browse` 传 nil context 会 panic
 - 从旧版本升级时旧库打不开：旧的 `attachments` 表和新 schema 同名不同构，查询直接崩

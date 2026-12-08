@@ -14,6 +14,7 @@ lanmsg 的开发约定。
 | `internal/identity/` | Ed25519 身份、署名与指纹 |
 | `internal/transport/` | 加密会话与握手 |
 | `internal/discovery/` | mDNS 发现与广播 |
+| `internal/tailscale/` | Tailscale 网络发现（`tailscale status`） |
 | `internal/vclock/` | 向量时钟与缺失区间 |
 | `internal/record/` | 记录模型、墓碑范围、排序 |
 | `internal/log/` | 写记录、应用删除 |
@@ -22,7 +23,7 @@ lanmsg 的开发约定。
 | `internal/clip/` | 系统剪贴板封装 |
 | `internal/app/` | 业务逻辑：节点、连接、共享日志 |
 
-依赖方向：`cmd` → `app` → {`log`, `sync`, `protocol`, `transport`, `discovery`, `store`, `clip`, `secret`, `record`, `vclock`, `identity`}。底层包不反向依赖 `app`。
+依赖方向：`cmd` → `app` → {`log`, `sync`, `protocol`, `transport`, `discovery`, `tailscale`, `store`, `clip`, `secret`, `record`, `vclock`, `identity`}。底层包不反向依赖 `app`。
 
 ## 数据模型
 
@@ -51,6 +52,10 @@ make node        # 无界面节点
 ### mDNS 版本必须精确 pin
 
 `github.com/grandcat/zeroconf` 停在 `v1.0.1-0.20230119201135-e4f60f8407b1`。**不能升到 `v1.0.0`**——那个版本在 Windows 上 multicast 发送是坏的，节点互相发现不了。详见 `docs/adr/0003-discovery.md`。
+
+### Tailscale 的网卡发现不了，不要试图修 broadcastTargets
+
+`utun4` 是 `/32` 点对点链路，没有广播地址，也没有 `FlagBroadcast`。改 `broadcastTargets` 让它接受点对点接口没有意义：`/32` 的广播地址就是它自己。Tailscale 的节点靠读 `tailscale status` 发现，见 `docs/adr/0007-tailscale-discovery.md`。
 
 ### zeroconf 的 Browse 立即返回
 

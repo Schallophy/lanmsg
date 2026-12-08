@@ -1,6 +1,9 @@
 # Build output
 /bin/
 /dist/
+# A bare `go build ./cmd/...` drops the binary in the repo root.
+/lanmsg
+/lanmsg-node
 *.exe
 *.dmg
 *.app

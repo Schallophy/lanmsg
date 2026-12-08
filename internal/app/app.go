@@ -32,6 +32,7 @@ import (
 	"lanmsg/internal/log"
 	"lanmsg/internal/secret"
 	"lanmsg/internal/store"
+	"lanmsg/internal/tailscale"
 	"lanmsg/internal/transport"
 )
 
@@ -163,6 +164,15 @@ type Options struct {
 	Store *store.Store
 	// Port is the TCP port to listen on. Zero picks DefaultPort or a free one.
 	Port int
+	// TailscalePeers lists the online machines on the tailnet. Nil means
+	// the real `tailscale status`; a test passes a stub so it does not
+	// depend on Tailscale being installed or running.
+	TailscalePeers func(ctx context.Context) []tailscale.Peer
+	// TailscalePort is the port to dial a tailnet peer on. Zero means the
+	// port this node listens on, which is right when every node uses the
+	// default. It exists so a test on one machine can point at a listener
+	// on another port.
+	TailscalePort int
 }
 
 // App is the lanmsg service.
@@ -187,6 +197,11 @@ type App struct {
 	// oldSecrets are keys this node used before, newest first. They are only
 	// used to read.
 	oldSecrets []*secret.Secret
+	// tailscalePeers lists the tailnet, or nil for the real one.
+	tailscalePeers func(ctx context.Context) []tailscale.Peer
+	// tailscalePort is the port to dial tailnet peers on, or zero for this
+	// node's own port.
+	tailscalePort int
 	// wantPort is the port the caller asked for, or zero.
 	wantPort int
 	// port is the TCP port in use.
@@ -239,19 +254,20 @@ func New(opts Options) (*App, error) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	a := &App{
-		store:     opts.Store,
-		peers:     map[string]*peerState{},
-		sessions:  map[string]*transport.Session{},
-		outbox:    map[string]*sender{},
-		dialing:   map[string]bool{},
-		pairing:   map[string]bool{},
-		pending:   map[string]chan bool{},
-		ctx:       ctx,
-		cancel:    cancel,
-		events:    make(chan Event, 256),
-		wantPort:  opts.Port,
-		copyText:  clip.WriteText,
-		copyImage: clip.WriteImage,
+		store:          opts.Store,
+		peers:          map[string]*peerState{},
+		sessions:       map[string]*transport.Session{},
+		outbox:         map[string]*sender{},
+		dialing:        map[string]bool{},
+		pairing:        map[string]bool{},
+		pending:        map[string]chan bool{},
+		ctx:            ctx,
+		cancel:         cancel,
+		events:         make(chan Event, 256),
+		tailscalePeers: opts.TailscalePeers,
+		wantPort:       opts.Port,
+		copyText:       clip.WriteText,
+		copyImage:      clip.WriteImage,
 	}
 	return a, nil
 }
@@ -332,6 +348,10 @@ func (a *App) Start(ctx context.Context) error {
 	if err := a.startDiscovery(); err != nil {
 		return err
 	}
+	// The tailnet is a separate discovery source: mDNS and broadcast cannot
+	// reach it, because a Tailscale interface is a /32 point-to-point link
+	// with no broadcast address.
+	a.startTailscaleDiscovery(a.ctx)
 	go a.connectLoop()
 	return nil
 }

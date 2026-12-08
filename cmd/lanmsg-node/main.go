@@ -21,6 +21,7 @@ import (
 	"lanmsg/internal/app"
 	"lanmsg/internal/record"
 	"lanmsg/internal/store"
+	"lanmsg/internal/tailscale"
 )
 
 func main() {
@@ -29,6 +30,9 @@ func main() {
 	generate := flag.Bool("generate-invite", false, "generate a new invite code and print it")
 	name := flag.String("name", "", "display name")
 	port := flag.Int("port", 0, "TCP port to listen on (0 picks one)")
+	tsPort := flag.Int("tailscale-port", 0, "port to dial tailnet peers on (0 uses -port)")
+	tsHost := flag.String("tailscale-host", "", "pretend the tailnet lists this address, for testing")
+	tsName := flag.String("tailscale-name", "tailnet-peer", "name to report for -tailscale-host")
 	timeout := flag.Duration("timeout", 30*time.Second, "how long to run")
 	flag.Parse()
 
@@ -49,7 +53,17 @@ func main() {
 	}
 	defer st.Close()
 
-	core, err := app.New(app.Options{Store: st, Port: *port})
+	opts := app.Options{Store: st, Port: *port, TailscalePort: *tsPort}
+	if *tsHost != "" {
+		// A stub tailnet for testing on one machine: the real one needs a
+		// second machine that is actually on a tailnet.
+		host := *tsHost
+		name := *tsName
+		opts.TailscalePeers = func(context.Context) []tailscale.Peer {
+			return []tailscale.Peer{{IP: host, Host: name, Online: true}}
+		}
+	}
+	core, err := app.New(opts)
 	if err != nil {
 		log.Fatalf("new app: %v", err)
 	}
