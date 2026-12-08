@@ -2,7 +2,9 @@
 
 所有 notable 变更记录在此。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
 
-## [Unreleased]
+## [0.2.0] - 2026-12-09
+
+这一版把「点对点对话」换成了「共享日志」，并把密钥整个藏了起来。0.1.0 的数据库可以直接打开，旧记录会迁移进新的日志。
 
 ### Changed
 
