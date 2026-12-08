@@ -144,6 +144,8 @@ func (a *App) DeleteRecord(id record.ID) error {
 
 // afterWrite tells the GUI about a record and pushes it to the peers.
 func (a *App) afterWrite(rec record.Record) {
+	a.bumpRecordCount()
+
 	if view, err := a.viewOf(rec); err == nil {
 		a.emit(Event{Type: EventMessage, PeerID: rec.ID.Origin, Message: &view})
 	}
@@ -341,3 +343,33 @@ func mimeForFile(name string) string {
 
 // nowMillis returns the current time in milliseconds.
 func nowMillis() int64 { return time.Now().UnixMilli() }
+
+// bumpRecordCount tells discovery how many records this node holds now.
+//
+// The count is what other nodes use to decide which log is the older one,
+// so it has to follow the log as it grows, whether the growth came from
+// writing here or from receiving.
+func (a *App) bumpRecordCount() {
+	a.mu.RLock()
+	disc := a.disc
+	a.mu.RUnlock()
+	if disc != nil {
+		disc.SetRecordCount(a.recordCount())
+	}
+}
+
+// recordCount reports how many records this node holds.
+//
+// It decides which side keeps its key when two logs meet: the one with more
+// history is the log, and the other joins it. An empty node that meets a
+// populated one should not force the populated one to give up its key.
+func (a *App) recordCount() int {
+	if a.store == nil {
+		return 0
+	}
+	n, err := a.store.CountRecords(a.ctx)
+	if err != nil {
+		return 0
+	}
+	return n
+}

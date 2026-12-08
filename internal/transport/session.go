@@ -122,12 +122,18 @@ type HandshakeInfo struct {
 	// Invite is the invite code the peer handed out while pairing. It is
 	// set only on the connecting side of a pairing connection.
 	Invite string `json:"invite,omitempty"`
+	// Records is how many records the peer holds, used to decide which side
+	// keeps its key when two different logs meet.
+	Records int `json:"records,omitempty"`
 }
 
 // PairingOffer is what a node is willing to give a peer that has no secret.
 type PairingOffer struct {
 	// Invite is the invite code to hand out.
 	Invite string
+	// Records is how many records this node holds, so the far side can tell
+	// which log is the older one.
+	Records int
 	// Allow decides whether this particular peer may pair. It returns the
 	// verdict and, when the decision waits for the user, a channel that
 	// will carry the final answer.
@@ -179,6 +185,7 @@ func serverPair(conn net.Conn, me HandshakeInfo, hello protocol.Hello, offer *Pa
 		Platform:  me.Platform,
 		HasSecret: true,
 		Invite:    offer.Invite,
+		Records:   offer.Records,
 	}
 	payload, err := protocol.MarshalJSON(ack)
 	if err != nil {
@@ -210,6 +217,7 @@ func clientHandshake(conn net.Conn, sec *secret.Secret, me HandshakeInfo, onPend
 		Nonce:       nonce,
 		Proof:       sec.Proof(nonce),
 		HasSecret:   true,
+		Records:     me.Records,
 	}
 	payload, err := protocol.MarshalJSON(hello)
 	if err != nil {
@@ -249,8 +257,20 @@ func clientHandshake(conn net.Conn, sec *secret.Secret, me HandshakeInfo, onPend
 	if ack.Version != protocol.Version {
 		return HandshakeInfo{}, nil, nil, fmt.Errorf("%w: 对方协议版本 %d", ErrHandshakeFailed, ack.Version)
 	}
-	// The peer must prove it holds the same secret.
+	// The peer must prove it holds the same secret. A peer that answered
+	// with an invite instead is telling us it is in a different log and is
+	// willing to let us join it: that is a key mismatch, not a bad handshake,
+	// and the caller turns it into a pairing request.
 	if err := sec.VerifyProof(ack.Nonce, ack.Proof); err != nil {
+		if ack.Invite != "" {
+			return HandshakeInfo{
+				NodeID:      ack.NodeID,
+				Name:        ack.Name,
+				Platform:    ack.Platform,
+				Fingerprint: ack.Fingerprint,
+				Records:     ack.Records,
+			}, nil, nil, fmt.Errorf("%w: %w", ErrHandshakeFailed, ErrKeyMismatch)
+		}
 		return HandshakeInfo{}, nil, nil, fmt.Errorf("%w: %s", ErrHandshakeFailed, err)
 	}
 	return HandshakeInfo{
@@ -258,6 +278,7 @@ func clientHandshake(conn net.Conn, sec *secret.Secret, me HandshakeInfo, onPend
 		Name:        ack.Name,
 		Platform:    ack.Platform,
 		Fingerprint: ack.Fingerprint,
+		Records:     ack.Records,
 	}, nonce, ack.Nonce, nil
 }
 
@@ -346,11 +367,15 @@ func serverHandshake(conn net.Conn, sec *secret.Secret, me HandshakeInfo, approv
 		return HandshakeInfo{}, nil, nil, false, fmt.Errorf("%w: 对方协议版本 %d", ErrHandshakeFailed, hello.Version)
 	}
 	if err := sec.VerifyProof(hello.Nonce, hello.Proof); err != nil {
-		// A client that says it has no secret is asking to pair; one that
-		// claims a secret but cannot prove it holds this one is a mismatch.
-		// The two must not be confused: handing an invite to a node with the
-		// wrong secret would paper over a mistake or an intruder.
-		if pairing != nil && !hello.HasSecret {
+		// The client holds a different key, which now means "let me join
+		// this log". It is not a refusal: the user is asked, exactly as for
+		// a node with the right key that has never connected before. The
+		// decision moves from "do you know the key" to "do I want this node
+		// in my log", which is the question a person can actually answer.
+		//
+		// The invite is only sent after that answer, so a node that is not
+		// allowed in never learns the key.
+		if pairing != nil {
 			return serverPair(conn, me, hello, pairing)
 		}
 		ack := protocol.HelloAck{Accepted: false, Reason: "密钥不匹配"}
@@ -403,6 +428,7 @@ func serverHandshake(conn net.Conn, sec *secret.Secret, me HandshakeInfo, approv
 		Fingerprint: sec.Fingerprint(),
 		Nonce:       nonce,
 		Proof:       sec.Proof(nonce),
+		Records:     me.Records,
 	}
 	payload, err := protocol.MarshalJSON(ack)
 	if err != nil {
@@ -519,6 +545,7 @@ func DialPairing(ctx context.Context, addr string, me HandshakeInfo, onPending f
 		Platform:  ack.Platform,
 		HasSecret: true,
 		Invite:    ack.Invite,
+		Records:   ack.Records,
 	}, nil
 }
 

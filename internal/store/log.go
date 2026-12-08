@@ -538,3 +538,12 @@ func sortRecords(records []record.Record) {
 
 // nowMillis returns the current time in milliseconds.
 func nowMillis() int64 { return time.Now().UnixMilli() }
+
+// CountRecords reports how many records the log holds.
+func (s *Store) CountRecords(ctx context.Context) (int, error) {
+	var n int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM records`).Scan(&n); err != nil {
+		return 0, fmt.Errorf("store: count records: %w", err)
+	}
+	return n, nil
+}

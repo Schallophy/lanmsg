@@ -58,6 +58,8 @@ type Peer struct {
 	Addresses   []string
 	Port        int
 
+	// Records is how many records the peer announced.
+	Records int
 	// LastSeen is the time the peer was last observed.
 	LastSeen time.Time
 }
@@ -120,6 +122,24 @@ func New(nodeID, name, platform, fingerprint string, port int, version int) (*Di
 		d.cast = b
 	}
 	return d, nil
+}
+
+// SetFingerprint updates the fingerprint this node advertises.
+//
+// The fingerprint is a digest of the shared secret, so it changes when the
+// user generates a new one. Without this the node keeps announcing the value
+// it started with, and every other node sees a peer with no secret.
+//
+// mDNS cannot be changed after registration, so a changed fingerprint is
+// carried by the broadcast transport. The mDNS record keeps the old value
+// until the next restart; the broadcast one is what matters, because it is
+// what a peer reads to decide whether this node can hand out an invite.
+func (d *Discoverer) SetFingerprint(fp string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.cast != nil {
+		d.cast.setFingerprint(fp)
+	}
 }
 
 // Browse starts looking for other lanmsg nodes.
@@ -292,4 +312,16 @@ func (d *Discoverer) Close() error {
 		cast.close()
 	}
 	return nil
+}
+
+// SetRecordCount updates how many records this node announces.
+//
+// It changes as the log grows, and the far side uses it to decide which log
+// is the older one when two different keys meet.
+func (d *Discoverer) SetRecordCount(n int) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.cast != nil {
+		d.cast.setRecordCount(n)
+	}
 }

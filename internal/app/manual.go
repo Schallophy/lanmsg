@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"lanmsg/internal/secret"
 	"lanmsg/internal/store"
 	"lanmsg/internal/transport"
 )
@@ -26,10 +27,6 @@ func (a *App) ConnectTo(address string) error {
 	if err != nil {
 		return err
 	}
-	if !a.HasSecret() {
-		return errors.New("app: 先设置共享密钥，再手动连接")
-	}
-
 	// Dial without a known peer id. The handshake tells us who it is.
 	ctx, cancel := context.WithTimeout(a.ctx, 30*time.Second)
 	defer cancel()
@@ -47,6 +44,13 @@ func (a *App) ConnectTo(address string) error {
 		Platform:  hostPlatform(),
 		HasSecret: true,
 	}, nil)
+	if errors.Is(err, transport.ErrKeyMismatch) {
+		// The far side is in a different log. Ask to join it; the user there
+		// decides. This is the same thing the automatic path does when it
+		// sees a peer with another key, so typing an address behaves the
+		// way a discovered peer does.
+		return a.ConnectToPair(addr)
+	}
 	if err != nil {
 		return fmt.Errorf("app: 连接 %s: %w", addr, err)
 	}
@@ -65,10 +69,6 @@ func (a *App) ConnectToPair(address string) error {
 	if err != nil {
 		return err
 	}
-	if a.HasSecret() {
-		return errors.New("app: 已经有密钥了，无需配对")
-	}
-
 	ctx, cancel := context.WithTimeout(a.ctx, pairingTimeout)
 	defer cancel()
 
@@ -76,14 +76,33 @@ func (a *App) ConnectToPair(address string) error {
 		NodeID:   a.nodeID(),
 		Name:     a.name,
 		Platform: hostPlatform(),
+		Records:  a.recordCount(),
 	}, nil)
 	if err != nil {
 		return fmt.Errorf("app: 配对 %s: %w", addr, err)
 	}
-	if err := a.SetInviteCode(code); err != nil {
+
+	// The side with more history is the log; it does not adopt the other's
+	// key, or it would lose the ability to read what it wrote.
+	mine := a.recordCount()
+	if mine > peer.Records || (mine == peer.Records && a.nodeID() < peer.NodeID) {
+		a.rememberManual(peer, addr)
+		return nil
+	}
+
+	sec, err := secret.ParseInviteCode(code)
+	if err != nil {
+		return err
+	}
+	if err := a.setSecret(sec); err != nil {
+		return err
+	}
+	if err := a.rebuildLog(); err != nil {
 		return err
 	}
 	a.rememberManual(peer, addr)
+	// Now that both sides share a key, connect for real so the log syncs.
+	a.connectTo(peer.NodeID, addr)
 	return nil
 }
 

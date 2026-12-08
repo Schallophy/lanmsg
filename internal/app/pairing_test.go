@@ -122,14 +122,19 @@ func TestPairingJoinsTheLog(t *testing.T) {
 //
 // The difference matters: a wrong secret is a mistake or an attacker, and
 // handing out the invite would paper over it.
-func TestAKeyMismatchIsNotAPairingRequest(t *testing.T) {
+// TestADifferentKeyIsRefusedWhenTheUserSaysNo checks where the boundary is
+// now that keys are automatic.
+//
+// A node with a different key is no longer turned away on sight: it is
+// asking to join this log, and the user decides. What must not happen is the
+// invite being handed over without that answer.
+func TestADifferentKeyIsRefusedWhenTheUserSaysNo(t *testing.T) {
 	ctx := context.Background()
 	aliceSecret, _ := secret.New()
-	otherSecret, _ := secret.New()
 
 	alice, _ := newNodeWithSecret(t, aliceSecret)
 	alice.SetApprovalHandler(func(view PeerView) ApprovalDecision {
-		return ApprovalAllow
+		return ApprovalDeny
 	})
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -149,12 +154,60 @@ func TestAKeyMismatchIsNotAPairingRequest(t *testing.T) {
 	}()
 	waitForPort(t, addr)
 
-	// A node that holds a different secret dials normally.
-	_, _, err = transport.Dial(ctx, addr, otherSecret, transport.HandshakeInfo{NodeID: "intruder"}, nil)
+	// A node holding a different key asks to join and is refused.
+	_, _, err = transport.DialPairing(ctx, addr, transport.HandshakeInfo{NodeID: "stranger"}, nil)
 	if err == nil {
-		t.Fatal("a node with the wrong secret was let in")
+		t.Fatal("a node was let in without the user agreeing")
 	}
-	if statusForError(err) != StatusKeyMismatch {
-		t.Fatalf("the failure was not reported as a key mismatch: %v", err)
+}
+
+// TestADifferentKeyJoinsWhenAllowed checks the other half: the user said
+// yes, so the stranger gets the key and becomes part of the log.
+func TestADifferentKeyJoinsWhenAllowed(t *testing.T) {
+	aliceSecret, _ := secret.New()
+
+	alice, _ := newNodeWithSecret(t, aliceSecret)
+	// Alice holds the log; Bob is the one joining.
+	if err := alice.SendText("existing history", nil); err != nil {
+		t.Fatal(err)
+	}
+	alice.SetApprovalHandler(func(view PeerView) ApprovalDecision {
+		return ApprovalAllow
+	})
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go alice.handleInbound(conn)
+		}
+	}()
+	waitForPort(t, ln.Addr().String())
+
+	bob, _ := newNodeWithoutSecret(t)
+	// Bob has his own key from first run; asking replaces it.
+	bobSecret, _ := secret.New()
+	if err := bob.setSecret(bobSecret); err != nil {
+		t.Fatal(err)
+	}
+	if err := bob.ConnectToPair(ln.Addr().String()); err != nil {
+		t.Fatalf("join: %v", err)
+	}
+	if bob.Fingerprint() != alice.Fingerprint() {
+		t.Fatalf("bob did not adopt alice's key: %s vs %s", bob.Fingerprint(), alice.Fingerprint())
+	}
+	// Bob's own key is kept, so anything he wrote before still reads.
+	bob.mu.RLock()
+	n := len(bob.oldSecrets)
+	bob.mu.RUnlock()
+	if n == 0 {
+		t.Error("bob dropped the key he had before joining")
 	}
 }

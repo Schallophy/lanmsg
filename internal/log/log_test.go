@@ -267,3 +267,23 @@ func TestLamportClockMovesForward(t *testing.T) {
 		t.Fatalf("lamport = %d, want 101", next.Lamport)
 	}
 }
+
+// newLogWithOld creates a log with a current key and keys from before.
+func newLogWithOld(t *testing.T, current []byte, old [][]byte) (*Service, *store.Store, *identity.Identity) {
+	t.Helper()
+	st, err := store.OpenAt(t.TempDir())
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { st.Close() })
+
+	id, err := identity.New()
+	if err != nil {
+		t.Fatalf("identity: %v", err)
+	}
+	svc, err := New(Options{Store: st, Identity: id, Secret: current, OldSecrets: old})
+	if err != nil {
+		t.Fatalf("new log: %v", err)
+	}
+	return svc, st, id
+}

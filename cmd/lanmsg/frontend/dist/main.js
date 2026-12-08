@@ -49,9 +49,6 @@ const el = {
   approvalDialog: document.getElementById("approval-dialog"),
   approvalText: document.getElementById("approval-text"),
   nameInput: document.getElementById("name-input"),
-  inviteOut: document.getElementById("invite-out"),
-  inviteIn: document.getElementById("invite-in"),
-  fingerprintText: document.getElementById("fingerprint-text"),
   versionText: document.getElementById("version-text"),
   filePicker: document.getElementById("file-picker"),
   manualAddr: document.getElementById("manual-addr"),
@@ -75,8 +72,6 @@ const api = {
   revealFile: (path) => Call.ByName(`${SVC}.RevealFile`, path),
   setAutoCopy: (on) => Call.ByName(`${SVC}.SetAutoCopy`, on),
   setName: (name) => Call.ByName(`${SVC}.SetName`, name),
-  generateInvite: () => Call.ByName(`${SVC}.GenerateInvite`),
-  setInvite: (code) => Call.ByName(`${SVC}.SetInvite`, code),
   setTheme: (theme) => Call.ByName(`${SVC}.SetTheme`, theme),
   pairWith: (peerId) => Call.ByName(`${SVC}.PairWith`, peerId),
   connectTo: (address) => Call.ByName(`${SVC}.ConnectTo`, address),
@@ -427,18 +422,11 @@ function renderStatus() {
     : "";
   el.autocopy.checked = !!s.autoCopy;
 
-  if (!s.hasSecret) {
-    el.statusDot.className = "status-dot warn";
-    el.statusText.textContent = "点一个节点配对";
-  } else {
-    el.statusDot.className = "status-dot ok";
-    el.statusText.textContent = `密钥 ${s.fingerprint} · 端口 ${s.port}`;
-  }
-
-  el.inviteOut.value = s.inviteCode || "";
-  el.fingerprintText.textContent = s.publicFingerprint
-    ? `本机指纹 ${s.publicFingerprint}`
-    : "";
+  const connected = (s.peerCount || 0) > 0;
+  el.statusDot.className = "status-dot " + (connected ? "ok" : "warn");
+  el.statusText.textContent = connected
+    ? `已连接 ${s.peerCount} 台`
+    : "等待其他机器";
   el.versionText.textContent = s.version ? `版本 ${s.version}` : "";
   if (!el.nameInput.value) el.nameInput.value = s.nodeName || "";
 }
@@ -715,43 +703,6 @@ el.nameInput.onchange = async () => {
   refreshStatus();
 };
 
-document.getElementById("btn-copy-invite").onclick = async () => {
-  const code = el.inviteOut.value;
-  if (!code) {
-    toast("还没有密钥", "error");
-    return;
-  }
-  await api.copyText(code);
-  toast("邀请码已复制");
-};
-
-document.getElementById("btn-new-invite").onclick = async () => {
-  try {
-    const code = await api.generateInvite();
-    el.inviteOut.value = code;
-    await refreshStatus();
-    toast("已生成新密钥");
-  } catch (err) {
-    toast(errorText(err), "error");
-  }
-};
-
-document.getElementById("btn-apply-invite").onclick = async () => {
-  const code = el.inviteIn.value.trim();
-  if (!code) {
-    toast("请粘贴邀请码", "error");
-    return;
-  }
-  try {
-    await api.setInvite(code);
-    el.inviteIn.value = "";
-    await refreshStatus();
-    toast("密钥已更新");
-  } catch (err) {
-    toast(errorText(err), "error");
-  }
-};
-
 document.getElementById("btn-manual-connect").onclick = async () => {
   const address = el.manualAddr.value.trim();
   if (!address) {
@@ -759,14 +710,8 @@ document.getElementById("btn-manual-connect").onclick = async () => {
     return;
   }
   try {
-    // A node with no secret has to ask for one rather than connect.
-    if (state.status && !state.status.hasSecret) {
-      await api.connectToPair(address);
-      toast("已配对，正在连接");
-    } else {
-      await api.connectTo(address);
-      toast("已连接");
-    }
+    await api.connectTo(address);
+    toast("已连接");
     el.manualAddr.value = "";
     await refreshStatus();
     await refreshPeers();

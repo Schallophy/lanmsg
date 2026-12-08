@@ -36,9 +36,15 @@ type Hello struct {
 	Fingerprint string `json:"fingerprint"`
 	Nonce       []byte `json:"nonce"`
 	Proof       []byte `json:"proof"`
-	// HasSecret says the sender already holds a shared secret. It lets a
-	// node that has none ask for one instead of being turned away.
+	// HasSecret says the sender already holds a shared secret.
 	HasSecret bool `json:"hasSecret,omitempty"`
+	// Records is how many records the sender holds.
+	//
+	// It decides which side keeps its key when two nodes with different keys
+	// meet: the one with more history is the log, and the other joins it.
+	// Without it both ask each other, each adopts the other's key, and the
+	// two end up with different keys while both think they joined.
+	Records int `json:"records,omitempty"`
 }
 
 // HelloAck is the handshake response.
@@ -63,8 +69,11 @@ type HelloAck struct {
 	// one can ask for it.
 	HasSecret bool `json:"hasSecret,omitempty"`
 	// Invite is the server's invite code. It is set only when the server
-	// accepts a pairing request from a node that had no secret.
+	// accepts a pairing request.
 	Invite string `json:"invite,omitempty"`
+	// Records is how many records the server holds, for the same reason as
+	// in Hello.
+	Records int `json:"records,omitempty"`
 }
 
 // TextPayload carries a plain-text message.

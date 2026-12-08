@@ -7,7 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"lanmsg/internal/log"
 	"lanmsg/internal/protocol"
 	"lanmsg/internal/record"
 	"lanmsg/internal/store"
@@ -36,11 +35,15 @@ func (a *App) connectLoop() {
 // has one, which is the only way it can join the log.
 func (a *App) tryConnectPeers() {
 	a.mu.RLock()
-	hasSecret := a.secret != nil
+	myFP := ""
+	if a.secret != nil {
+		myFP = a.secret.Fingerprint()
+	}
 	type candidate struct {
-		id          string
-		addr        string
-		fingerprint string
+		id      string
+		addr    string
+		fp      string
+		records int
 	}
 	var candidates []candidate
 	for id, st := range a.peers {
@@ -51,29 +54,28 @@ func (a *App) tryConnectPeers() {
 			continue
 		}
 		candidates = append(candidates, candidate{
-			id:          id,
-			addr:        st.address,
-			fingerprint: st.view.Fingerprint,
+			id:      id,
+			addr:    st.address,
+			fp:      st.view.Fingerprint,
+			records: st.view.Records,
 		})
 	}
 	a.mu.RUnlock()
 
+	mine := a.recordCount()
 	for _, c := range candidates {
-		if hasSecret {
-			// A peer that advertises no fingerprint has no secret yet. It
-			// cannot accept a session, and it cannot ask without knowing
-			// where to ask; it will find us and ask on its own. Nothing to
-			// do here.
-			if c.fingerprint == "" {
+		if c.fp != "" && c.fp != myFP {
+			// Different keys: this node is not in our log. The side with
+			// less history asks to join; the side with more waits to be
+			// asked. Both sides compute the same answer from the same two
+			// numbers, so exactly one asks.
+			if mine > c.records || (mine == c.records && a.nodeID() < c.id) {
 				continue
 			}
-			go a.connectTo(c.id, c.addr)
+			go a.pairWith(c.id, c.addr)
 			continue
 		}
-		// This node has no secret. Ask a peer that has one for its invite.
-		if c.fingerprint != "" {
-			go a.pairWith(c.id, c.addr)
-		}
+		go a.connectTo(c.id, c.addr)
 	}
 }
 
@@ -114,6 +116,7 @@ func (a *App) connectTo(peerID, addr string) {
 		NodeID:   a.nodeID(),
 		Name:     a.name,
 		Platform: hostPlatform(),
+		Records:  a.recordCount(),
 	}, func() {
 		a.setPeerStatus(peerID, StatusPending)
 	})
@@ -262,8 +265,9 @@ func (a *App) handleInbound(conn net.Conn) {
 	// willing to hand it out. The invite code travels in the clear in that
 	// case; there is nothing to encrypt it with yet.
 	pairing := &transport.PairingOffer{
-		Invite: a.InviteCode(),
-		Allow:  approve,
+		Invite:  a.InviteCode(),
+		Records: a.recordCount(),
+		Allow:   approve,
 	}
 
 	sess, peer, err := transport.Accept(conn, sec, transport.HandshakeInfo{
@@ -271,6 +275,7 @@ func (a *App) handleInbound(conn net.Conn) {
 		Name:      a.name,
 		Platform:  hostPlatform(),
 		HasSecret: true,
+		Records:   a.recordCount(),
 	}, approve, pairing)
 	if errors.Is(err, transport.ErrPaired) {
 		// The peer adopted the invite; it will reconnect with it.
@@ -348,6 +353,7 @@ func (a *App) handleSync(sess *transport.Session, peerID string, msg sync.Messag
 		}
 		a.emitRecord(rec)
 		a.pushToPeersExcept(rec, peerID)
+		a.bumpRecordCount()
 	}
 
 	reply, err := syncer.Handle(a.ctx, msg, sessionPeer{sess: sess})
@@ -445,14 +451,10 @@ func (a *App) viewOf(rec record.Record) (MessageView, error) {
 			body = nil
 		}
 	} else if !rec.Deleted {
-		a.mu.RLock()
-		sec := a.secret
-		a.mu.RUnlock()
-		if sec != nil {
-			plain, err := log.DecryptBody(sec.Bytes(), body)
-			if err == nil {
-				body = plain
-			}
+		// The log tries every key this node holds, so a record written
+		// before a key change still reads.
+		if a.log != nil {
+			body = a.log.Decrypt(body)
 		}
 	}
 	view.Body = string(body)

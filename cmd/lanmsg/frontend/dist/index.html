@@ -88,32 +88,15 @@
     </div>
 
     <div class="field">
-      <label>共享密钥</label>
-      <p class="field-hint">在另一台机器上粘贴这段邀请码，两台机器即可互通。</p>
+      <label for="manual-addr">连接另一台机器</label>
+      <p class="field-hint">自动发现不到时，填对方的地址。</p>
       <div class="invite-row">
-        <input id="invite-out" type="text" readonly placeholder="尚未设置密钥" />
-        <button class="tool-btn" id="btn-copy-invite">复制</button>
-      </div>
-      <div class="invite-row">
-        <button class="tool-btn" id="btn-new-invite">生成新密钥</button>
-      </div>
-      <p class="field-hint">或粘贴对方给你的邀请码：</p>
-      <div class="invite-row">
-        <input id="invite-in" type="text" placeholder="LM1.…" />
-        <button class="tool-btn" id="btn-apply-invite">采用</button>
-      </div>
-      <p class="field-hint" id="fingerprint-text"></p>
-      <p class="field-hint" id="version-text"></p>
-    </div>
-
-    <div class="field">
-      <label for="manual-addr">手动连接</label>
-      <p class="field-hint">自动发现不到时，直接填对方的地址。</p>
-      <div class="invite-row">
-        <input id="manual-addr" type="text" placeholder="192.168.1.5 或 192.168.1.5:51999" />
+        <input id="manual-addr" type="text" placeholder="192.168.1.5" />
         <button class="tool-btn" id="btn-manual-connect">连接</button>
       </div>
     </div>
+
+    <p class="field-hint" id="version-text"></p>
 
     <div class="dialog-actions">
       <button class="tool-btn" id="settings-close">关闭</button>

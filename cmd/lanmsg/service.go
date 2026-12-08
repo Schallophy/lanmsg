@@ -77,10 +77,7 @@ func (s *Service) emit(name string, data any) {
 type Status struct {
 	NodeID          string `json:"nodeId"`
 	NodeName        string `json:"nodeName"`
-	Fingerprint     string `json:"fingerprint"`
 	PublicFinger    string `json:"publicFingerprint"`
-	HasSecret       bool   `json:"hasSecret"`
-	InviteCode      string `json:"inviteCode"`
 	AutoCopy        bool   `json:"autoCopy"`
 	Port            int    `json:"port"`
 	RecordCount     int    `json:"recordCount"`
@@ -99,10 +96,7 @@ func (s *Service) Status() Status {
 	st := Status{
 		NodeID:       id,
 		NodeName:     name,
-		Fingerprint:  a.Fingerprint(),
 		PublicFinger: a.PublicFingerprint(),
-		HasSecret:    a.HasSecret(),
-		InviteCode:   a.InviteCode(),
 		AutoCopy:     a.AutoCopyEnabled(),
 		Port:         a.Port(),
 		Version:      buildinfo.String(),
@@ -274,65 +268,6 @@ func (s *Service) SetName(name string) {
 		return
 	}
 	a.SetName(name)
-}
-
-// GenerateInvite creates a new shared secret and returns its invite code.
-func (s *Service) GenerateInvite() (string, error) {
-	a := s.app
-	if a == nil {
-		return "", fmt.Errorf("应用尚未就绪")
-	}
-	return a.GenerateInviteCode()
-}
-
-// SetInvite adopts a shared secret from an invite code.
-func (s *Service) SetInvite(code string) error {
-	a := s.app
-	if a == nil {
-		return fmt.Errorf("应用尚未就绪")
-	}
-	return a.SetInviteCode(code)
-}
-
-// ConnectTo dials a node at an address the user typed.
-//
-// The fallback when mDNS is blocked.
-func (s *Service) ConnectTo(address string) error {
-	a := s.app
-	if a == nil {
-		return fmt.Errorf("应用尚未就绪")
-	}
-	return a.ConnectTo(address)
-}
-
-// ConnectToPair asks a node at an address for its invite code.
-func (s *Service) ConnectToPair(address string) error {
-	a := s.app
-	if a == nil {
-		return fmt.Errorf("应用尚未就绪")
-	}
-	return a.ConnectToPair(address)
-}
-
-// ForgetPeer removes a peer from the list.
-func (s *Service) ForgetPeer(peerID string) error {
-	a := s.app
-	if a == nil {
-		return fmt.Errorf("应用尚未就绪")
-	}
-	return a.ForgetPeer(peerID)
-}
-
-// PairWith asks a discovered node to hand over its invite code.
-//
-// It is what a node with no secret uses to join the log: it cannot connect,
-// but it can ask.
-func (s *Service) PairWith(peerID string) error {
-	a := s.app
-	if a == nil {
-		return fmt.Errorf("应用尚未就绪")
-	}
-	return a.PairWith(peerID)
 }
 
 // SetTheme records the theme the user picked and returns the colour the

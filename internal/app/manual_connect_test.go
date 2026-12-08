@@ -99,6 +99,10 @@ func TestManualPairAdoptsTheInvite(t *testing.T) {
 		t.Fatal(err)
 	}
 	alice, _ := newNodeWithSecret(t, sec)
+	// The host has history, so it is the log the other side joins.
+	if err := alice.SendText("existing history", nil); err != nil {
+		t.Fatal(err)
+	}
 	alice.SetApprovalHandler(func(view PeerView) ApprovalDecision {
 		return ApprovalAllow
 	})

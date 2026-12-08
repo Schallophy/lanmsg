@@ -33,8 +33,14 @@ type Service struct {
 
 	store *store.Store
 	id    *identity.Identity
-	// secret encrypts record bodies. It may be nil before pairing.
-	secret []byte
+	// secrets encrypts record bodies: the first is current, the rest are
+	// keys this node used before and still has to read.
+	//
+	// A node that joins another log adopts its key. Its own earlier records
+	// were written with the key it had then, so dropping that key would make
+	// the node unable to read what it wrote yesterday. Keeping the old keys
+	// makes a key change invisible to the user.
+	secrets [][]byte
 	// lamport is the local logical clock.
 	lamport uint64
 	// seq is the next sequence number for this node.
@@ -49,8 +55,11 @@ type Options struct {
 	Store *store.Store
 	// Identity is this node's identity. It is required.
 	Identity *identity.Identity
-	// Secret encrypts record bodies.
+	// Secret encrypts new record bodies.
 	Secret []byte
+	// OldSecrets are keys this node wrote with before. They are only used to
+	// read, never to write.
+	OldSecrets [][]byte
 }
 
 // New creates a log service.
@@ -66,10 +75,19 @@ func New(opts Options) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
+	secrets := make([][]byte, 0, 1+len(opts.OldSecrets))
+	if len(opts.Secret) > 0 {
+		secrets = append(secrets, opts.Secret)
+	}
+	for _, old := range opts.OldSecrets {
+		if len(old) > 0 {
+			secrets = append(secrets, old)
+		}
+	}
 	return &Service{
 		store:   opts.Store,
 		id:      opts.Identity,
-		secret:  opts.Secret,
+		secrets: secrets,
 		seq:     seq,
 		pending: map[string][]record.Target{},
 	}, nil
@@ -109,7 +127,7 @@ func (s *Service) Write(ctx context.Context, kind record.Kind, body []byte, repl
 	if !kind.Valid() {
 		return record.Record{}, fmt.Errorf("%w: 未知的记录类型 %q", ErrBadRecord, kind)
 	}
-	if kind != record.KindDelete && len(s.secret) > 0 {
+	if kind != record.KindDelete && len(s.secrets) > 0 {
 		encrypted, err := s.encrypt(body)
 		if err != nil {
 			return record.Record{}, err
@@ -298,10 +316,36 @@ func (s *Service) Records(ctx context.Context, limit int) ([]record.Record, erro
 	return s.store.Records(ctx, limit)
 }
 
-// encrypt encrypts a record body.
+// encrypt encrypts a record body with the current key.
 func (s *Service) encrypt(body []byte) ([]byte, error) {
-	if len(s.secret) == 0 {
+	if len(s.secrets) == 0 {
 		return body, nil
 	}
-	return sealRecord(s.secret, body)
+	return sealRecord(s.secrets[0], body)
+}
+
+// Decrypt opens a record body with whichever key it was written with.
+//
+// The current key is tried first, then the ones kept from before. A body
+// that none of them opens is returned unchanged, which is what an unreadable
+// record looks like: better a ciphertext the user can see than a silently
+// empty record.
+func (s *Service) Decrypt(body []byte) []byte {
+	for _, key := range s.secrets {
+		if plain, err := openRecord(key, body); err == nil {
+			return plain
+		}
+	}
+	return body
+}
+
+// Secrets returns the keys this node holds, current first.
+//
+// The log hands them out so that the app can persist them: a key that is
+// only in memory is lost on restart, and the records written with it become
+// unreadable.
+func (s *Service) Secrets() [][]byte {
+	out := make([][]byte, len(s.secrets))
+	copy(out, s.secrets)
+	return out
 }

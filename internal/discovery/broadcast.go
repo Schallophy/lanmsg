@@ -35,6 +35,11 @@ type broadcastMessage struct {
 	Fingerprint string `json:"fp"`
 	Port        int    `json:"port"`
 	Version     int    `json:"v"`
+	// Records is how many records the sender holds.
+	//
+	// No omitempty: zero is a real answer, and a receiver has to be able to
+	// tell "this node has nothing" from "this node did not say".
+	Records int `json:"records"`
 }
 
 // broadcaster finds peers over UDP broadcast.
@@ -88,6 +93,13 @@ func newBroadcaster(me broadcastMessage, onChange func(Peer, bool)) (*broadcaste
 	return b, nil
 }
 
+// setFingerprint changes the fingerprint this node announces.
+func (b *broadcaster) setFingerprint(fp string) {
+	b.mu.Lock()
+	b.me.Fingerprint = fp
+	b.mu.Unlock()
+}
+
 // close stops the broadcaster.
 func (b *broadcaster) close() error {
 	b.mu.Lock()
@@ -122,7 +134,11 @@ func (b *broadcaster) announceLoop() {
 
 // announce sends one broadcast to every interface's subnet address.
 func (b *broadcaster) announce() {
-	payload, err := json.Marshal(b.me)
+	b.mu.Lock()
+	me := b.me
+	b.mu.Unlock()
+
+	payload, err := json.Marshal(me)
 	if err != nil {
 		return
 	}
@@ -170,6 +186,7 @@ func (b *broadcaster) handle(data []byte, from *net.UDPAddr) {
 		Version:     m.Version,
 		Addresses:   []string{addr},
 		Port:        m.Port,
+		Records:     m.Records,
 		LastSeen:    time.Now(),
 	}
 
@@ -225,4 +242,11 @@ func broadcastTargets() []*net.UDPAddr {
 		}
 	}
 	return out
+}
+
+// setRecordCount changes how many records this node announces.
+func (b *broadcaster) setRecordCount(n int) {
+	b.mu.Lock()
+	b.me.Records = n
+	b.mu.Unlock()
 }

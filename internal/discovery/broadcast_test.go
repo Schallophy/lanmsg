@@ -132,3 +132,51 @@ func TestBroadcastTargetsAreSubnetAddresses(t *testing.T) {
 }
 
 var _ = context.Background
+
+// TestBroadcastCarriesAChangedFingerprint checks that a node which generates
+// a key starts announcing it.
+//
+// The announcement was fixed at startup, so a node that generated a secret
+// afterwards kept advertising no fingerprint. Every peer read that as "this
+// node has no secret, so it cannot hand one out", and the node stayed
+// unpairable until it was restarted.
+func TestBroadcastCarriesAChangedFingerprint(t *testing.T) {
+	heard := make(chan string, 8)
+	listener, err := newBroadcaster(broadcastMessage{
+		Kind: "hello", ID: "listener", Name: "L", Port: 51999, Version: 1,
+	}, func(p Peer, appeared bool) {
+		if p.ID == "speaker" {
+			select {
+			case heard <- p.Fingerprint:
+			default:
+			}
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.close()
+
+	speaker, err := newBroadcaster(broadcastMessage{
+		Kind: "hello", ID: "speaker", Name: "S", Port: 51998, Version: 1,
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer speaker.close()
+
+	// The speaker generates a key after it started.
+	speaker.setFingerprint("abcd1234")
+
+	deadline := time.After(12 * time.Second)
+	for {
+		select {
+		case fp := <-heard:
+			if fp == "abcd1234" {
+				return
+			}
+		case <-deadline:
+			t.Fatal("the changed fingerprint was never announced")
+		}
+	}
+}

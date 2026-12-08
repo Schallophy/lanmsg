@@ -41,10 +41,13 @@ const DefaultPort = 51999
 // Setting keys.
 const (
 	SettingSecretInvite = "secret.invite"
-	SettingAutoCopy     = "clipboard.autoCopy"
-	SettingNodeName     = "node.name"
-	SettingNodeID       = "node.id"
-	SettingIdentityKey  = "identity.key"
+	// SettingSecretOld holds the invite codes of keys this node used before.
+	// They are kept so that records written with them still read.
+	SettingSecretOld   = "secret.old"
+	SettingAutoCopy    = "clipboard.autoCopy"
+	SettingNodeName    = "node.name"
+	SettingNodeID      = "node.id"
+	SettingIdentityKey = "identity.key"
 )
 
 // Errors returned by this package.
@@ -79,6 +82,9 @@ type PeerView struct {
 	Address     string     `json:"address"`
 	Approved    bool       `json:"approved"`
 	LastSeen    int64      `json:"lastSeen"`
+	// Records is how many records the peer announced. It decides which side
+	// keeps its key when two logs meet.
+	Records int `json:"records"`
 }
 
 // ApprovalDecision says how an inbound connection should be handled.
@@ -162,8 +168,11 @@ type App struct {
 	dialing map[string]bool
 	// pairing holds the peers with a pairing attempt in flight.
 	pairing map[string]bool
-	// secret is the shared secret. It may be nil before pairing.
+	// secret is the current shared secret.
 	secret *secret.Secret
+	// oldSecrets are keys this node used before, newest first. They are only
+	// used to read.
+	oldSecrets []*secret.Secret
 	// wantPort is the port the caller asked for, or zero.
 	wantPort int
 	// port is the TCP port in use.
@@ -221,6 +230,7 @@ func New(opts Options) (*App, error) {
 		sessions:  map[string]*transport.Session{},
 		outbox:    map[string]*sender{},
 		dialing:   map[string]bool{},
+		pairing:   map[string]bool{},
 		pending:   map[string]chan bool{},
 		ctx:       ctx,
 		cancel:    cancel,
@@ -325,12 +335,17 @@ func (a *App) rebuildLog() error {
 	if a.secret != nil {
 		secretBytes = a.secret.Bytes()
 	}
+	var oldBytes [][]byte
+	for _, k := range a.oldSecrets {
+		oldBytes = append(oldBytes, k.Bytes())
+	}
 	a.mu.RUnlock()
 
 	svc, err := log.New(log.Options{
-		Store:    a.store,
-		Identity: id,
-		Secret:   secretBytes,
+		Store:      a.store,
+		Identity:   id,
+		Secret:     secretBytes,
+		OldSecrets: oldBytes,
 	})
 	if err != nil {
 		return err
@@ -392,22 +407,81 @@ func (a *App) loadIdentity() error {
 }
 
 // loadSecret restores the shared secret from the store.
+// loadSecret reads the shared secret, creating one on first run.
+//
+// The secret is not something the user manages. It exists so that records
+// are encrypted on the wire and so that a node which is not part of this log
+// cannot join it; both of those are properties of the log, not settings a
+// person should have to think about. A node that starts for the first time
+// makes one, and every node it lets in receives the same one.
 func (a *App) loadSecret() error {
 	invite, err := a.store.GetSetting(a.ctx, SettingSecretInvite)
 	if err != nil {
 		return err
 	}
-	if invite == "" {
+
+	old, err := a.loadOldSecrets()
+	if err != nil {
+		return err
+	}
+
+	if invite != "" {
+		sec, err := secret.ParseInviteCode(invite)
+		if err != nil {
+			return fmt.Errorf("app: 读取密钥失败: %w", err)
+		}
+		a.mu.Lock()
+		a.secret = sec
+		a.oldSecrets = old
+		a.mu.Unlock()
 		return nil
 	}
-	sec, err := secret.ParseInviteCode(invite)
+
+	// First run: make one and keep it.
+	sec, err := secret.New()
 	if err != nil {
-		return fmt.Errorf("app: 读取密钥失败: %w", err)
+		return err
 	}
 	a.mu.Lock()
 	a.secret = sec
 	a.mu.Unlock()
-	return nil
+	return a.store.SetSetting(a.ctx, SettingSecretInvite, sec.InviteCode())
+}
+
+// loadOldSecrets reads the keys this node used before.
+func (a *App) loadOldSecrets() ([]*secret.Secret, error) {
+	raw, err := a.store.GetSetting(a.ctx, SettingSecretOld)
+	if err != nil {
+		return nil, err
+	}
+	if raw == "" {
+		return nil, nil
+	}
+	var out []*secret.Secret
+	for _, code := range strings.Split(raw, ",") {
+		code = strings.TrimSpace(code)
+		if code == "" {
+			continue
+		}
+		sec, err := secret.ParseInviteCode(code)
+		if err != nil {
+			// A stored key that no longer parses is skipped rather than
+			// fatal: it only costs the ability to read records written with
+			// it, which is better than refusing to start.
+			continue
+		}
+		out = append(out, sec)
+	}
+	return out, nil
+}
+
+// saveOldSecrets writes the historical keys.
+func (a *App) saveOldSecrets(keys []*secret.Secret) error {
+	codes := make([]string, 0, len(keys))
+	for _, k := range keys {
+		codes = append(codes, k.InviteCode())
+	}
+	return a.store.SetSetting(a.ctx, SettingSecretOld, strings.Join(codes, ","))
 }
 
 // HasSecret reports whether a shared secret is configured.
@@ -452,13 +526,46 @@ func (a *App) SetInviteCode(code string) error {
 	if err != nil {
 		return fmt.Errorf("app: 密钥格式错误: %w", err)
 	}
-	a.mu.Lock()
-	a.secret = sec
-	a.mu.Unlock()
-	if err := a.store.SetSetting(a.ctx, SettingSecretInvite, sec.InviteCode()); err != nil {
+	if err := a.setSecret(sec); err != nil {
 		return err
 	}
 	return a.rebuildLog()
+}
+
+// setSecret installs a shared secret and tells discovery about it.
+//
+// The fingerprint other nodes read comes from the announcement, so it has to
+// change with the secret. A node that generated a key but kept announcing no
+// fingerprint looked, to everyone else, like a node that could not pair.
+func (a *App) setSecret(sec *secret.Secret) error {
+	a.mu.Lock()
+	prev := a.secret
+	if prev != nil && prev.InviteCode() == sec.InviteCode() {
+		// The same key: nothing changes, and it must not be filed as an old
+		// one or the history grows on every reconnect.
+		a.mu.Unlock()
+		return nil
+	}
+	// The key being replaced still has to open the records written with it,
+	// so it joins the history rather than being dropped.
+	if prev != nil {
+		a.oldSecrets = append([]*secret.Secret{prev}, a.oldSecrets...)
+	}
+	a.secret = sec
+	old := append([]*secret.Secret(nil), a.oldSecrets...)
+	disc := a.disc
+	a.mu.Unlock()
+
+	if err := a.store.SetSetting(a.ctx, SettingSecretInvite, sec.InviteCode()); err != nil {
+		return err
+	}
+	if err := a.saveOldSecrets(old); err != nil {
+		return err
+	}
+	if disc != nil {
+		disc.SetFingerprint(sec.Fingerprint())
+	}
+	return nil
 }
 
 // GenerateInviteCode creates a new random secret, stores it and returns its
@@ -468,10 +575,7 @@ func (a *App) GenerateInviteCode() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	a.mu.Lock()
-	a.secret = sec
-	a.mu.Unlock()
-	if err := a.store.SetSetting(a.ctx, SettingSecretInvite, sec.InviteCode()); err != nil {
+	if err := a.setSecret(sec); err != nil {
 		return "", err
 	}
 	if err := a.rebuildLog(); err != nil {
@@ -530,6 +634,9 @@ func (a *App) startDiscovery() error {
 	a.mu.RUnlock()
 
 	disc, err := discovery.New(id, name, runtime.GOOS, fp, port, int(1))
+	if err == nil {
+		disc.SetRecordCount(a.recordCount())
+	}
 	if err != nil {
 		return fmt.Errorf("app: discovery: %w", err)
 	}
@@ -579,6 +686,7 @@ func (a *App) onPeerDiscovered(p discovery.Peer) {
 		Status:      status,
 		Address:     p.Address(),
 		LastSeen:    time.Now().UnixMilli(),
+		Records:     p.Records,
 	}
 	if _, connected := a.sessions[p.ID]; connected {
 		state.view.Status = StatusConnected

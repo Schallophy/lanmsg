@@ -171,7 +171,10 @@ console.log("frontend tests passed");
   assert.match(source, /pairWith: \(peerId\)/);
   assert.match(source, /peer\.status === "pairable"/);
   assert.match(css, /\.peer-dot\.pairable/);
-  assert.match(source, /点一个节点配对/);
+  // Keys are automatic now: the status line says whether other machines are
+  // connected, not which key is in use.
+  assert.match(source, /等待其他机器/);
+  assert.doesNotMatch(source, /密钥 \$\{s\.fingerprint\}/);
 }
 
 // --- a long log says it is cut off, and reading is not interrupted ---
