@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"testing"
 
 	"lanmsg/internal/record"
@@ -21,6 +22,7 @@ func TestADeletedRecordSaysSoAndKeepsNoBody(t *testing.T) {
 	if err := a.DeleteRecord(record.ID{Origin: views[0].Origin, Seq: 1}); err != nil {
 		t.Fatal(err)
 	}
+	a.log.FlushDeletes(context.Background())
 
 	views, _ = a.Records(10)
 	if len(views) != 2 {
@@ -56,6 +58,7 @@ func TestDeletingTwiceLeavesOneTombstone(t *testing.T) {
 	if err := a.DeleteRecord(id); err != nil {
 		t.Fatal(err)
 	}
+	a.log.FlushDeletes(context.Background())
 
 	c, err := a.Capacity()
 	if err != nil {

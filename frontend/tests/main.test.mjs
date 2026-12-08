@@ -129,25 +129,23 @@ function extractConst(name) {
   assert.match(css, /\.filter-item/);
 }
 
-// --- a deletion reads as a note, not as content ---
+// --- a deleted message is gone, not a placeholder ---
 
 {
-  // The view marks a deleted record; the renderer has to honour both the
-  // mark and the tombstone's own kind, otherwise a tombstone's packed range
-  // shows up as binary.
+  // Deleting removes the message from the timeline entirely: no "已删除"
+  // row left behind.
+  assert.match(source, /if \(r\.deleted\) return false;/);
+  // The toast that says the deletion happened stays; the row in the log
+  // does not.
+  assert.doesNotMatch(source, /gone-note/);
+  assert.doesNotMatch(css, /\.record-gone/);
+
+  // A tombstone's own row is bookkeeping and stays hidden unless the delete
+  // filter is what was asked for.
+  assert.match(source, /if \(!state\.activeKind && r\.kind === "delete"\) return false;/);
   assert.match(source, /if \(rec\.kind === "delete"\)/);
-  assert.match(source, /rec\.deleted/);
   assert.match(source, /删除了一条记录/);
   assert.match(css, /\.record-tombstone/);
-  assert.match(css, /\.record-gone/);
-
-  // A tombstone stays out of the log unless the delete filter asks for it:
-  // the deleted record already says it is gone.
-  assert.match(source, /if \(!state\.activeKind && r\.kind === "delete"\) return false;/);
-
-  // A tombstone cannot be deleted again, and a record with no content has
-  // nothing to copy.
-  assert.match(source, /rec\.kind !== "delete" && !rec\.deleted/);
 }
 
 // --- the theme rules still hold ---

@@ -130,15 +130,17 @@ func (a *App) DeleteRecord(id record.ID) error {
 	if deleted {
 		return nil
 	}
-	tomb, err := a.log.WriteTombstone(a.ctx, record.Target{
+	if err := a.log.Delete(a.ctx, record.Target{
 		Origin: id.Origin,
 		From:   id.Seq,
 		To:     id.Seq,
-	})
-	if err != nil {
+	}); err != nil {
 		return err
 	}
-	a.afterWrite(tomb)
+	// The tombstone is written a moment later, merged with any other
+	// deletions made in the same breath. Tell the window now that the
+	// content is gone; the tombstone itself is bookkeeping.
+	a.emitDeletion(record.Target{Origin: id.Origin, From: id.Seq, To: id.Seq})
 	return nil
 }
 

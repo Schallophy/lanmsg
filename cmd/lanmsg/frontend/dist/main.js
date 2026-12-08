@@ -38,7 +38,6 @@ const el = {
   sendBtn: document.getElementById("send-btn"),
   chatPeerName: document.getElementById("chat-peer-name"),
   nodeName: document.getElementById("node-name"),
-  nodeMeta: document.getElementById("node-meta"),
   statusDot: document.getElementById("status-dot"),
   statusText: document.getElementById("status-text"),
   toastHost: document.getElementById("toast-host"),
@@ -277,12 +276,31 @@ function renderKinds() {
   }
 }
 
+// dropRecords removes a run of records from the timeline. A tombstone that
+// arrives takes away the messages it names, so nothing of them is left on
+// screen.
+function dropRecords(gone) {
+  const before = state.records.length;
+  state.records = state.records.filter(
+    (r) => !(r.origin === gone.origin && seqOf(r.id) >= gone.from && seqOf(r.id) <= gone.to),
+  );
+  if (state.records.length !== before) renderMessages();
+}
+
+// seqOf reads the sequence number out of a "origin:seq" id.
+function seqOf(id) {
+  const at = String(id).lastIndexOf(":");
+  return at === -1 ? NaN : Number(String(id).slice(at + 1));
+}
+
 function visibleRecords() {
   return state.records.filter((r) => {
+    // A deleted message is gone: no placeholder, no "已删除" row. The
+    // tombstone that records the deletion is bookkeeping and is only shown
+    // when the delete filter is what was asked for.
+    if (r.deleted) return false;
     if (state.activePeerId && r.origin !== state.activePeerId) return false;
     if (state.activeKind && r.kind !== state.activeKind) return false;
-    // Tombstones are bookkeeping: a deleted record already says it is gone,
-    // so they stay out of the log unless they are what you asked for.
     if (!state.activeKind && r.kind === "delete") return false;
     return true;
   });
@@ -326,7 +344,6 @@ function renderRecord(rec) {
   const wrap = document.createElement("div");
   wrap.className = "record";
   if (rec.kind === "delete") wrap.classList.add("record-tombstone");
-  if (rec.deleted) wrap.classList.add("record-gone");
 
   const head = document.createElement("div");
   head.className = "record-head";
@@ -352,11 +369,6 @@ function renderRecord(rec) {
     text.className = "tombstone-note";
     text.textContent = "删除了一条记录";
     text.title = rec.body;
-    body.appendChild(text);
-  } else if (rec.deleted) {
-    const text = document.createElement("span");
-    text.className = "gone-note";
-    text.textContent = "已删除";
     body.appendChild(text);
   } else if (rec.kind === "file") {
     const file = (rec.files && rec.files[0]) || {};
@@ -390,8 +402,8 @@ function renderRecord(rec) {
   const toolbar = document.createElement("div");
   toolbar.className = "record-toolbar";
 
-  // Nothing to copy from a tombstone or from a record whose content is gone.
-  if (rec.kind !== "delete" && !rec.deleted) {
+  // Nothing to copy from a tombstone.
+  if (rec.kind !== "delete") {
     const copyBtn = document.createElement("button");
     copyBtn.className = "msg-tool";
     copyBtn.textContent = "复制";
@@ -399,7 +411,7 @@ function renderRecord(rec) {
     toolbar.appendChild(copyBtn);
   }
 
-  if (rec.origin === state.status?.nodeId && !rec.deleted && rec.kind !== "delete") {
+  if (rec.origin === state.status?.nodeId && rec.kind !== "delete") {
     const delBtn = document.createElement("button");
     delBtn.className = "msg-tool";
     delBtn.textContent = "删除";
@@ -417,9 +429,6 @@ function renderStatus() {
   const s = state.status;
   if (!s) return;
   el.nodeName.textContent = s.nodeName || "本机";
-  el.nodeMeta.textContent = s.publicFingerprint
-    ? `指纹 ${s.publicFingerprint}`
-    : "";
   el.autocopy.checked = !!s.autoCopy;
 
   const connected = (s.peerCount || 0) > 0;
@@ -574,9 +583,17 @@ function applyEvent(ev) {
   switch (ev.type) {
     case "message":
       if (ev.message) {
-        state.records.push(ev.message);
+        // A record can arrive twice: once as itself, then again once a
+        // tombstone has marked it deleted. Keep the later copy, which is
+        // the one that knows.
+        const at = state.records.findIndex((r) => r.id === ev.message.id);
+        if (at === -1) state.records.push(ev.message);
+        else state.records[at] = ev.message;
         renderMessages();
       }
+      break;
+    case "deleted":
+      if (ev.gone) dropRecords(ev.gone);
       break;
     case "peer":
     case "connected":

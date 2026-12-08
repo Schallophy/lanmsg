@@ -75,15 +75,11 @@ func (s *Service) emit(name string, data any) {
 
 // Status is the top-of-window status summary.
 type Status struct {
-	NodeID          string `json:"nodeId"`
-	NodeName        string `json:"nodeName"`
-	PublicFinger    string `json:"publicFingerprint"`
-	AutoCopy        bool   `json:"autoCopy"`
-	Port            int    `json:"port"`
-	RecordCount     int    `json:"recordCount"`
-	PeerCount       int    `json:"peerCount"`
-	AttachmentBytes int64  `json:"attachmentBytes"`
-	Version         string `json:"version"`
+	NodeID    string `json:"nodeId"`
+	NodeName  string `json:"nodeName"`
+	AutoCopy  bool   `json:"autoCopy"`
+	PeerCount int    `json:"peerCount"`
+	Version   string `json:"version"`
 }
 
 // Status returns the current status summary.
@@ -94,12 +90,10 @@ func (s *Service) Status() Status {
 	}
 	id, name := a.Identity()
 	st := Status{
-		NodeID:       id,
-		NodeName:     name,
-		PublicFinger: a.PublicFingerprint(),
-		AutoCopy:     a.AutoCopyEnabled(),
-		Port:         a.Port(),
-		Version:      buildinfo.String(),
+		NodeID:   id,
+		NodeName: name,
+		AutoCopy: a.AutoCopyEnabled(),
+		Version:  buildinfo.String(),
 	}
 	if peers := a.Peers(); peers != nil {
 		st.PeerCount = len(peers)

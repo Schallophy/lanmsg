@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -48,7 +49,24 @@ type Service struct {
 
 	// pending holds deletions that arrived before the record they name.
 	pending map[string][]record.Target
+
+	// deleteBatch collects deletions that are about to be written, so that a
+	// run of them becomes one tombstone instead of one each. The timer is
+	// what closes the batch; see queueDelete.
+	deleteBatch []record.Target
+	deleteTimer *time.Timer
+	onTombstone func(record.Record)
+	// batchMu guards the batch and the timer, separately from mu so that a
+	// flush does not have to hold the log lock while it writes.
+	batchMu sync.Mutex
 }
+
+// deleteBatchDelay is how long deletions are collected before being written.
+//
+// A user deleting a run of messages clicks several times in a row; holding
+// the targets for a moment turns that into one tombstone covering the whole
+// run. The delay is short enough not to be noticed.
+const deleteBatchDelay = 200 * time.Millisecond
 
 // Options configures a Service.
 type Options struct {
@@ -167,20 +185,99 @@ func (s *Service) Write(ctx context.Context, kind record.Kind, body []byte, repl
 	return r, nil
 }
 
-// WriteTombstone removes a record and leaves a tombstone behind.
+// Delete removes a record and leaves a tombstone behind.
 //
-// Only the node that wrote a record may delete it.
-func (s *Service) WriteTombstone(ctx context.Context, target record.Target) (record.Record, error) {
-	// The tombstone names the record, so it is not encrypted: every node has
-	// to be able to read it.
-	r, err := s.Write(ctx, record.KindDelete, record.EncodeTarget(target), nil, nil)
-	if err != nil {
-		return record.Record{}, err
+// The content goes immediately; the tombstone is written after a short delay
+// so that a run of deletions becomes one record. Only the node that wrote a
+// record may delete it.
+//
+// Tombstones are announced through the handler set with OnTombstone, once
+// each, so that a run that merged into one record is relayed once.
+func (s *Service) Delete(ctx context.Context, target record.Target) error {
+	// The content goes now: the user asked for it to be gone.
+	if err := s.applyDelete(ctx, target); err != nil {
+		return err
 	}
+	s.queueDelete(target)
+	return nil
+}
+
+// OnTombstone sets the function called for every tombstone this node writes.
+//
+// It is how the app learns that a deletion has been recorded, so that the
+// tombstone reaches the other nodes. It is set once, before use.
+func (s *Service) OnTombstone(fn func(record.Record)) {
+	s.batchMu.Lock()
+	s.onTombstone = fn
+	s.batchMu.Unlock()
+}
+
+// queueDelete adds a target to the batch and arms the timer.
+func (s *Service) queueDelete(target record.Target) {
+	s.batchMu.Lock()
+	s.deleteBatch = append(s.deleteBatch, target)
+	if s.deleteTimer == nil {
+		s.deleteTimer = time.AfterFunc(deleteBatchDelay, func() {
+			s.flushDeletes(context.Background())
+		})
+	}
+	s.batchMu.Unlock()
+}
+
+// flushDeletes writes the collected deletions as merged tombstones.
+//
+// Adjacent ranges collapse into one, so deleting ten messages in a row
+// leaves one tombstone rather than ten.
+func (s *Service) flushDeletes(ctx context.Context) {
+	s.batchMu.Lock()
+	targets := s.deleteBatch
+	s.deleteBatch = nil
+	if s.deleteTimer != nil {
+		s.deleteTimer.Stop()
+		s.deleteTimer = nil
+	}
+	announce := s.onTombstone
+	s.batchMu.Unlock()
+
+	if len(targets) == 0 {
+		return
+	}
+
+	for _, t := range record.Compact(targets) {
+		// The tombstone names the record, so it is not encrypted: every
+		// node has to be able to read it.
+		r, err := s.Write(ctx, record.KindDelete, record.EncodeTarget(t), nil, nil)
+		if err != nil {
+			// The content is already gone here, so a tombstone that never
+			// gets written leaves the other nodes holding it. There is
+			// nothing to retry with, but it must not pass in silence.
+			slog.Error("log: 墓碑写入失败，删除无法传播", "origin", t.Origin, "from", t.From, "to", t.To, "err", err)
+			continue
+		}
+		if announce != nil {
+			announce(r)
+		}
+	}
+}
+
+// WriteTombstone removes a record and writes its tombstone at once.
+//
+// Delete is what the app uses, so that a run of deletions merges. This is
+// the immediate version: it is what tests and any caller that needs the
+// tombstone in hand before returning uses.
+func (s *Service) WriteTombstone(ctx context.Context, target record.Target) (record.Record, error) {
 	if err := s.applyDelete(ctx, target); err != nil {
 		return record.Record{}, err
 	}
-	return r, nil
+	return s.Write(ctx, record.KindDelete, record.EncodeTarget(target), nil, nil)
+}
+
+// FlushDeletes writes any deletions still waiting in the batch.
+//
+// It is called on shutdown so that a deletion made just before quitting is
+// not lost.
+func (s *Service) FlushDeletes(ctx context.Context) {
+	s.flushDeletes(ctx)
 }
 
 // Apply stores a record that arrived from another node.

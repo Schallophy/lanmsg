@@ -124,6 +124,9 @@ func TestDeletingARecordRemovesItsContent(t *testing.T) {
 	if err := a.DeleteRecord(id); err != nil {
 		t.Fatalf("delete: %v", err)
 	}
+	// The tombstone is written a moment later, merged with any other
+	// deletions; wait for it before looking.
+	a.log.FlushDeletes(context.Background())
 
 	// The content is gone, but the tombstone is in the log.
 	views, _ = a.Records(100)

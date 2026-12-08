@@ -351,6 +351,13 @@ func (a *App) handleSync(sess *transport.Session, peerID string, msg sync.Messag
 		if !added {
 			continue
 		}
+		// A tombstone names records that are now gone. The window has to be
+		// told about each one, because the record itself may already be
+		// shown: dropping only the tombstone would leave the deleted message
+		// on screen.
+		if target, ok := rec.DeleteTarget(); ok && rec.Kind == record.KindDelete {
+			a.emitDeletion(target)
+		}
 		a.emitRecord(rec)
 		a.pushToPeersExcept(rec, peerID)
 		a.bumpRecordCount()
@@ -390,12 +397,27 @@ func (p sessionPeer) Send(ctx context.Context, msg sync.Message) error {
 // clipboard as well, so that a message written on the other machine can be
 // pasted straight into the editor here.
 func (a *App) emitRecord(rec record.Record) {
+	// Read the record back before showing it. A tombstone can arrive before
+	// the record it names, and the copy that just came off the wire still
+	// says it is alive; the store knows better.
+	if stored, err := a.store.RecordsFrom(a.ctx, rec.ID.Origin, rec.ID.Seq, rec.ID.Seq); err == nil && len(stored) == 1 {
+		rec = stored[0]
+	}
 	view, err := a.viewOf(rec)
 	if err != nil {
 		return
 	}
 	a.emit(Event{Type: EventMessage, PeerID: rec.ID.Origin, Message: &view})
 	a.autoCopy(view)
+}
+
+// emitDeletion tells the window that the records a tombstone names are gone.
+func (a *App) emitDeletion(target record.Target) {
+	a.emit(Event{
+		Type:   EventDeleted,
+		PeerID: target.Origin,
+		Gone:   &GoneRange{Origin: target.Origin, From: target.From, To: target.To},
+	})
 }
 
 // autoCopy puts a record's content on the clipboard when the setting is on.

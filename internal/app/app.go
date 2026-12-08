@@ -132,6 +132,16 @@ type Event struct {
 	PeerID  string       `json:"peerId,omitempty"`
 	Message *MessageView `json:"message,omitempty"`
 	Text    string       `json:"text,omitempty"`
+	// Gone names the records an EventDeleted took away. It is a range
+	// because one tombstone can cover a run of them.
+	Gone *GoneRange `json:"gone,omitempty"`
+}
+
+// GoneRange is a run of records from one node that no longer exist.
+type GoneRange struct {
+	Origin string `json:"origin"`
+	From   uint64 `json:"from"`
+	To     uint64 `json:"to"`
 }
 
 // Event types.
@@ -142,6 +152,10 @@ const (
 	EventApproval  = "approval"
 	EventConnected = "connected"
 	EventPair      = "pair"
+	// EventDeleted says that a record's content is gone. It carries the
+	// record's id so the window can drop the row: a deleted message leaves
+	// nothing behind.
+	EventDeleted = "deleted"
 )
 
 // Options configures a new App.
@@ -341,6 +355,15 @@ func (a *App) rebuildLog() error {
 	}
 	a.mu.RUnlock()
 
+	return a.openLog(id, secretBytes, oldBytes)
+}
+
+// openLog builds the log service and wires it to the app.
+//
+// Everything that creates a log goes through here, so the tombstone handler
+// is never missed: without it a deletion is written locally and never told
+// to anyone else.
+func (a *App) openLog(id *identity.Identity, secretBytes []byte, oldBytes [][]byte) error {
 	svc, err := log.New(log.Options{
 		Store:      a.store,
 		Identity:   id,
@@ -350,6 +373,9 @@ func (a *App) rebuildLog() error {
 	if err != nil {
 		return err
 	}
+	// A tombstone is written a moment after the deletion, possibly merged
+	// with others. It still has to reach the other nodes.
+	svc.OnTombstone(a.afterWrite)
 	a.log = svc
 	return nil
 }
@@ -712,6 +738,10 @@ func (a *App) emit(ev Event) {
 
 // Close shuts the node down.
 func (a *App) Close() error {
+	// A deletion made in the last moment is still waiting to be written.
+	if a.log != nil {
+		a.log.FlushDeletes(context.Background())
+	}
 	if a.cancel != nil {
 		a.cancel()
 	}

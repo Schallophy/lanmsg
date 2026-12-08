@@ -126,8 +126,7 @@ func newNodeWithSecret(t *testing.T, sec *secret.Secret) (*App, *store.Store) {
 	}
 	a.id = id
 	a.secret = sec
-	a.log, err = log.New(log.Options{Store: st, Identity: id, Secret: sec.Bytes()})
-	if err != nil {
+	if err := a.openLog(id, sec.Bytes(), nil); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { a.Close() })
