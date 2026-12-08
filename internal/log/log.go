@@ -55,18 +55,23 @@ type Service struct {
 	// what closes the batch; see queueDelete.
 	deleteBatch []record.Target
 	deleteTimer *time.Timer
+	// deleteDelay is how long a batch waits after the last deletion before
+	// it is written. It is a field rather than a constant so that a test can
+	// make it long and not depend on the clock.
+	deleteDelay time.Duration
 	onTombstone func(record.Record)
 	// batchMu guards the batch and the timer, separately from mu so that a
 	// flush does not have to hold the log lock while it writes.
 	batchMu sync.Mutex
 }
 
-// deleteBatchDelay is how long deletions are collected before being written.
+// DefaultDeleteBatchDelay is how long a run of deletions is collected before
+// being written.
 //
 // A user deleting a run of messages clicks several times in a row; holding
 // the targets for a moment turns that into one tombstone covering the whole
 // run. The delay is short enough not to be noticed.
-const deleteBatchDelay = 200 * time.Millisecond
+const DefaultDeleteBatchDelay = 200 * time.Millisecond
 
 // Options configures a Service.
 type Options struct {
@@ -78,6 +83,10 @@ type Options struct {
 	// OldSecrets are keys this node wrote with before. They are only used to
 	// read, never to write.
 	OldSecrets [][]byte
+	// DeleteBatchDelay overrides how long a run of deletions is collected.
+	// Zero means DefaultDeleteBatchDelay. It exists so a test can hold a
+	// batch open without racing the clock.
+	DeleteBatchDelay time.Duration
 }
 
 // New creates a log service.
@@ -102,12 +111,17 @@ func New(opts Options) (*Service, error) {
 			secrets = append(secrets, old)
 		}
 	}
+	delay := opts.DeleteBatchDelay
+	if delay <= 0 {
+		delay = DefaultDeleteBatchDelay
+	}
 	return &Service{
-		store:   opts.Store,
-		id:      opts.Identity,
-		secrets: secrets,
-		seq:     seq,
-		pending: map[string][]record.Target{},
+		store:       opts.Store,
+		id:          opts.Identity,
+		secrets:     secrets,
+		seq:         seq,
+		pending:     map[string][]record.Target{},
+		deleteDelay: delay,
 	}, nil
 }
 
@@ -212,15 +226,21 @@ func (s *Service) OnTombstone(fn func(record.Record)) {
 	s.batchMu.Unlock()
 }
 
-// queueDelete adds a target to the batch and arms the timer.
+// queueDelete adds a target to the batch and pushes the timer out.
+//
+// The timer is reset on every deletion rather than armed once, so the batch
+// closes only after the deletions stop. A run that is slow — someone
+// clicking through a list, or a loaded machine — still lands in one batch,
+// where a fixed window would cut it in half.
 func (s *Service) queueDelete(target record.Target) {
 	s.batchMu.Lock()
 	s.deleteBatch = append(s.deleteBatch, target)
-	if s.deleteTimer == nil {
-		s.deleteTimer = time.AfterFunc(deleteBatchDelay, func() {
-			s.flushDeletes(context.Background())
-		})
+	if s.deleteTimer != nil {
+		s.deleteTimer.Stop()
 	}
+	s.deleteTimer = time.AfterFunc(s.deleteDelay, func() {
+		s.flushDeletes(context.Background())
+	})
 	s.batchMu.Unlock()
 }
 
