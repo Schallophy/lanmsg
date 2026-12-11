@@ -45,6 +45,14 @@ type Hello struct {
 	// Without it both ask each other, each adopts the other's key, and the
 	// two end up with different keys while both think they joined.
 	Records int `json:"records,omitempty"`
+	// Probe says the sender is only asking who is there.
+	//
+	// A probe answers with the receiver's identity and nothing else. It does
+	// not ask the user for approval, because a probe is not a request to
+	// join: it is how a node finds out whether a machine runs lanmsg at all.
+	// Without it, sweeping a tailnet full of machines would ask the user
+	// about every one of them.
+	Probe bool `json:"probe,omitempty"`
 }
 
 // HelloAck is the handshake response.
@@ -74,6 +82,9 @@ type HelloAck struct {
 	// Records is how many records the server holds, for the same reason as
 	// in Hello.
 	Records int `json:"records,omitempty"`
+	// Probe says this is the answer to a probe, not to a request to join.
+	// The client closes the connection after reading it.
+	Probe bool `json:"probe,omitempty"`
 }
 
 // TextPayload carries a plain-text message.

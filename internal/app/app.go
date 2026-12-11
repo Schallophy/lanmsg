@@ -173,6 +173,13 @@ type Options struct {
 	// default. It exists so a test on one machine can point at a listener
 	// on another port.
 	TailscalePort int
+	// NoDiscovery turns off mDNS and broadcast.
+	//
+	// It exists for testing: two nodes on one machine find each other over
+	// the loopback broadcast, so a test of the tailnet path has to stop
+	// them from doing that. It is also the way to run a node on a network
+	// where announcing is unwanted.
+	NoDiscovery bool
 }
 
 // App is the lanmsg service.
@@ -202,6 +209,8 @@ type App struct {
 	// tailscalePort is the port to dial tailnet peers on, or zero for this
 	// node's own port.
 	tailscalePort int
+	// noDiscovery turns off mDNS and broadcast.
+	noDiscovery bool
 	// wantPort is the port the caller asked for, or zero.
 	wantPort int
 	// port is the TCP port in use.
@@ -265,6 +274,8 @@ func New(opts Options) (*App, error) {
 		cancel:         cancel,
 		events:         make(chan Event, 256),
 		tailscalePeers: opts.TailscalePeers,
+		tailscalePort:  opts.TailscalePort,
+		noDiscovery:    opts.NoDiscovery,
 		wantPort:       opts.Port,
 		copyText:       clip.WriteText,
 		copyImage:      clip.WriteImage,
@@ -345,8 +356,10 @@ func (a *App) Start(ctx context.Context) error {
 	if err := a.listen(); err != nil {
 		return err
 	}
-	if err := a.startDiscovery(); err != nil {
-		return err
+	if !a.noDiscovery {
+		if err := a.startDiscovery(); err != nil {
+			return err
+		}
 	}
 	// The tailnet is a separate discovery source: mDNS and broadcast cannot
 	// reach it, because a Tailscale interface is a /32 point-to-point link

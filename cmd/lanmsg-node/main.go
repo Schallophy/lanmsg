@@ -33,6 +33,8 @@ func main() {
 	tsPort := flag.Int("tailscale-port", 0, "port to dial tailnet peers on (0 uses -port)")
 	tsHost := flag.String("tailscale-host", "", "pretend the tailnet lists this address, for testing")
 	tsName := flag.String("tailscale-name", "tailnet-peer", "name to report for -tailscale-host")
+	denyApprovals := flag.Bool("deny-approvals", false, "refuse incoming connections instead of accepting them")
+	noDiscovery := flag.Bool("no-discovery", false, "do not announce over mDNS or broadcast")
 	timeout := flag.Duration("timeout", 30*time.Second, "how long to run")
 	flag.Parse()
 
@@ -53,7 +55,7 @@ func main() {
 	}
 	defer st.Close()
 
-	opts := app.Options{Store: st, Port: *port, TailscalePort: *tsPort}
+	opts := app.Options{Store: st, Port: *port, TailscalePort: *tsPort, NoDiscovery: *noDiscovery}
 	if *tsHost != "" {
 		// A stub tailnet for testing on one machine: the real one needs a
 		// second machine that is actually on a tailnet.
@@ -86,11 +88,20 @@ func main() {
 		core.SetName(*name)
 	}
 
-	// Accept every peer: this harness has no user to ask.
-	core.SetApprovalHandler(func(view app.PeerView) app.ApprovalDecision {
-		fmt.Printf("APPROVE %s %s\n", view.ID, view.Name)
-		return app.ApprovalAllow
-	})
+	// Accept every peer: this harness has no user to ask. With
+	// -deny-approvals it refuses instead, which is how the "a probe must
+	// not ask the user" behaviour is checked.
+	if *denyApprovals {
+		core.SetApprovalHandler(func(view app.PeerView) app.ApprovalDecision {
+			fmt.Printf("DENY %s %s\n", view.ID, view.Name)
+			return app.ApprovalDeny
+		})
+	} else {
+		core.SetApprovalHandler(func(view app.PeerView) app.ApprovalDecision {
+			fmt.Printf("APPROVE %s %s\n", view.ID, view.Name)
+			return app.ApprovalAllow
+		})
+	}
 
 	if err := core.Start(context.Background()); err != nil {
 		log.Fatalf("start: %v", err)

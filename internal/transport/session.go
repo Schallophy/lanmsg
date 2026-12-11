@@ -38,6 +38,9 @@ var (
 	// ErrPaired means the peer had no secret and was handed an invite code
 	// instead of a session.
 	ErrPaired = errors.New("transport: 已配对")
+	// ErrProbed says the peer only asked who is here and hung up. There is
+	// no session: a probe carries no records.
+	ErrProbed = errors.New("transport: 只是探测")
 	// ErrKeyMismatch means the peer holds a different shared secret.
 	ErrKeyMismatch = errors.New("transport: 密钥不匹配")
 )
@@ -199,11 +202,77 @@ func serverPair(conn net.Conn, me HandshakeInfo, hello protocol.Hello, offer *Pa
 	return peer, nil, nil, true, nil
 }
 
+// Probe asks a node to identify itself without connecting.
+//
+// It is how a node finds out whether a machine runs lanmsg: the answer is
+// the node's name, id and record count. The far side is not asked for
+// approval, because nothing is being joined.
+//
+// The connection is closed afterwards. The caller decides what to do with
+// the node it found.
+func Probe(ctx context.Context, addr string, sec *secret.Secret, me HandshakeInfo) (HandshakeInfo, error) {
+	d := net.Dialer{Timeout: 8 * time.Second}
+	conn, err := d.DialContext(ctx, "tcp", addr)
+	if err != nil {
+		return HandshakeInfo{}, fmt.Errorf("transport: dial %s: %w", addr, err)
+	}
+	defer conn.Close()
+
+	nonce, err := secret.Nonce()
+	if err != nil {
+		return HandshakeInfo{}, err
+	}
+	hello := protocol.Hello{
+		Version:     protocol.Version,
+		NodeID:      me.NodeID,
+		Name:        me.Name,
+		Platform:    me.Platform,
+		Fingerprint: sec.Fingerprint(),
+		Nonce:       nonce,
+		Proof:       sec.Proof(nonce),
+		HasSecret:   true,
+		Records:     me.Records,
+		Probe:       true,
+	}
+	payload, err := protocol.MarshalJSON(hello)
+	if err != nil {
+		return HandshakeInfo{}, err
+	}
+	if err := protocol.WriteFrame(conn, protocol.Frame{Type: protocol.TypeHello, Payload: payload}); err != nil {
+		return HandshakeInfo{}, err
+	}
+
+	if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		return HandshakeInfo{}, err
+	}
+	frame, err := protocol.ReadFrame(conn)
+	if err != nil {
+		return HandshakeInfo{}, fmt.Errorf("%w: read ack: %s", ErrHandshakeFailed, err)
+	}
+	if frame.Type != protocol.TypeHelloAck {
+		return HandshakeInfo{}, fmt.Errorf("%w: unexpected frame %s", ErrHandshakeFailed, frame.Type)
+	}
+	var ack protocol.HelloAck
+	if err := protocol.UnmarshalJSON(frame.Payload, &ack); err != nil {
+		return HandshakeInfo{}, fmt.Errorf("%w: %s", ErrHandshakeFailed, err)
+	}
+	if !ack.Accepted {
+		return HandshakeInfo{}, fmt.Errorf("%w: %s", ErrHandshakeFailed, ack.Reason)
+	}
+	return HandshakeInfo{
+		NodeID:      ack.NodeID,
+		Name:        ack.Name,
+		Platform:    ack.Platform,
+		Fingerprint: ack.Fingerprint,
+		Records:     ack.Records,
+	}, nil
+}
+
 // clientHandshake performs the connecting side of the handshake.
 //
 // It returns the handshake nonces so that the session keys can be bound to
 // this specific connection.
-func clientHandshake(conn net.Conn, sec *secret.Secret, me HandshakeInfo, onPending func()) (HandshakeInfo, []byte, []byte, error) {
+func clientHandshake(ctx context.Context, conn net.Conn, sec *secret.Secret, me HandshakeInfo, onPending func()) (HandshakeInfo, []byte, []byte, error) {
 	nonce, err := secret.Nonce()
 	if err != nil {
 		return HandshakeInfo{}, nil, nil, err
@@ -238,7 +307,7 @@ func clientHandshake(conn net.Conn, sec *secret.Secret, me HandshakeInfo, onPend
 	if frame.Type != protocol.TypeHelloAck {
 		return HandshakeInfo{}, nil, nil, fmt.Errorf("%w: unexpected frame %s", ErrHandshakeFailed, frame.Type)
 	}
-	ack, err := readHelloAck(conn, frame, onPending)
+	ack, err := readHelloAck(ctx, conn, frame, onPending)
 	if err != nil {
 		return HandshakeInfo{}, nil, nil, err
 	}
@@ -288,7 +357,7 @@ func clientHandshake(conn net.Conn, sec *secret.Secret, me HandshakeInfo, onPend
 // The server may send an ack with Pending set while it waits for the user to
 // approve the connection. The client keeps waiting until the final ack
 // arrives.
-func readHelloAck(conn net.Conn, frame protocol.Frame, onPending func()) (protocol.HelloAck, error) {
+func readHelloAck(ctx context.Context, conn net.Conn, frame protocol.Frame, onPending func()) (protocol.HelloAck, error) {
 	var ack protocol.HelloAck
 	if err := protocol.UnmarshalJSON(frame.Payload, &ack); err != nil {
 		return ack, fmt.Errorf("%w: %s", ErrHandshakeFailed, err)
@@ -301,9 +370,22 @@ func readHelloAck(conn net.Conn, frame protocol.Frame, onPending func()) (protoc
 		if err := conn.SetReadDeadline(time.Now().Add(3 * time.Minute)); err != nil {
 			return ack, err
 		}
+		// The wait for the far side's user has to end when the caller
+		// gives up. Otherwise a caller with a short budget — a probe, say —
+		// sits here for the full three minutes, holding a connection the
+		// far side is still asking about.
+		if ctx != nil {
+			stop := context.AfterFunc(ctx, func() {
+				conn.SetDeadline(time.Now())
+			})
+			defer stop()
+		}
 		next, err := protocol.ReadFrame(conn)
 		if err != nil {
 			conn.SetReadDeadline(time.Time{})
+			if ctx != nil && ctx.Err() != nil {
+				return ack, ctx.Err()
+			}
 			return ack, fmt.Errorf("%w: read final ack: %s", ErrHandshakeFailed, err)
 		}
 		if next.Type != protocol.TypeHelloAck {
@@ -349,23 +431,63 @@ func approveNow(allow bool, reason string) ApprovalFunc {
 // When the client has no secret and pairing is allowed, the server accepts
 // the connection and hands out its invite code. The connection is not
 // encrypted in that case: there is no shared secret to derive keys from.
-func serverHandshake(conn net.Conn, sec *secret.Secret, me HandshakeInfo, approve ApprovalFunc, pairing *PairingOffer) (HandshakeInfo, []byte, []byte, bool, error) {
+//
+// The two bool results say what happened: paired means the peer took the
+// invite and will reconnect, probed means the peer only asked who is here.
+func serverHandshake(conn net.Conn, sec *secret.Secret, me HandshakeInfo, approve ApprovalFunc, pairing *PairingOffer) (HandshakeInfo, []byte, []byte, bool, bool, error) {
 	conn.SetReadDeadline(time.Now().Add(15 * time.Second))
 	frame, err := protocol.ReadFrame(conn)
 	if err != nil {
-		return HandshakeInfo{}, nil, nil, false, fmt.Errorf("%w: read hello: %s", ErrHandshakeFailed, err)
+		return HandshakeInfo{}, nil, nil, false, false, fmt.Errorf("%w: read hello: %s", ErrHandshakeFailed, err)
 	}
 	conn.SetReadDeadline(time.Time{})
 	if frame.Type != protocol.TypeHello {
-		return HandshakeInfo{}, nil, nil, false, fmt.Errorf("%w: unexpected frame %s", ErrHandshakeFailed, frame.Type)
+		return HandshakeInfo{}, nil, nil, false, false, fmt.Errorf("%w: unexpected frame %s", ErrHandshakeFailed, frame.Type)
 	}
 	var hello protocol.Hello
 	if err := protocol.UnmarshalJSON(frame.Payload, &hello); err != nil {
-		return HandshakeInfo{}, nil, nil, false, fmt.Errorf("%w: %s", ErrHandshakeFailed, err)
+		return HandshakeInfo{}, nil, nil, false, false, fmt.Errorf("%w: %s", ErrHandshakeFailed, err)
 	}
 	if hello.Version != protocol.Version {
-		return HandshakeInfo{}, nil, nil, false, fmt.Errorf("%w: 对方协议版本 %d", ErrHandshakeFailed, hello.Version)
+		return HandshakeInfo{}, nil, nil, false, false, fmt.Errorf("%w: 对方协议版本 %d", ErrHandshakeFailed, hello.Version)
 	}
+	// A probe only wants to know who is there, so it is answered before the
+	// secret is checked. Asking the user about a probe would mean a prompt
+	// for every machine on the network, and a node in another log could not
+	// be recognised at all.
+	if hello.Probe {
+		probePeer := HandshakeInfo{
+			NodeID:      hello.NodeID,
+			Name:        hello.Name,
+			Platform:    hello.Platform,
+			Fingerprint: hello.Fingerprint,
+		}
+		nonce, err := secret.Nonce()
+		if err != nil {
+			return probePeer, nil, nil, false, false, err
+		}
+		ack := protocol.HelloAck{
+			Accepted:    true,
+			Probe:       true,
+			Version:     protocol.Version,
+			NodeID:      me.NodeID,
+			Name:        me.Name,
+			Platform:    me.Platform,
+			Fingerprint: sec.Fingerprint(),
+			Nonce:       nonce,
+			Proof:       sec.Proof(nonce),
+			Records:     me.Records,
+		}
+		payload, err := protocol.MarshalJSON(ack)
+		if err != nil {
+			return probePeer, nil, nil, false, false, err
+		}
+		if err := protocol.WriteFrame(conn, protocol.Frame{Type: protocol.TypeHelloAck, Payload: payload}); err != nil {
+			return probePeer, nil, nil, false, false, err
+		}
+		return probePeer, hello.Nonce, nonce, false, true, nil
+	}
+
 	if err := sec.VerifyProof(hello.Nonce, hello.Proof); err != nil {
 		// The client holds a different key, which now means "let me join
 		// this log". It is not a refusal: the user is asked, exactly as for
@@ -376,12 +498,13 @@ func serverHandshake(conn net.Conn, sec *secret.Secret, me HandshakeInfo, approv
 		// The invite is only sent after that answer, so a node that is not
 		// allowed in never learns the key.
 		if pairing != nil {
-			return serverPair(conn, me, hello, pairing)
+			peer, cnonce, snonce, paired, err := serverPair(conn, me, hello, pairing)
+			return peer, cnonce, snonce, paired, false, err
 		}
 		ack := protocol.HelloAck{Accepted: false, Reason: "密钥不匹配"}
 		payload, _ := protocol.MarshalJSON(ack)
 		protocol.WriteFrame(conn, protocol.Frame{Type: protocol.TypeHelloAck, Payload: payload})
-		return HandshakeInfo{}, nil, nil, false, fmt.Errorf("%w: %w", ErrHandshakeFailed, ErrKeyMismatch)
+		return HandshakeInfo{}, nil, nil, false, false, fmt.Errorf("%w: %w", ErrHandshakeFailed, ErrKeyMismatch)
 	}
 
 	peer := HandshakeInfo{
@@ -390,13 +513,14 @@ func serverHandshake(conn net.Conn, sec *secret.Secret, me HandshakeInfo, approv
 		Platform:    hello.Platform,
 		Fingerprint: hello.Fingerprint,
 	}
+
 	allowed, wait, reason := approve(peer)
 	if wait != nil {
 		// Tell the client to keep waiting for the user's answer.
 		ack := protocol.HelloAck{Pending: true}
 		payload, _ := protocol.MarshalJSON(ack)
 		if err := protocol.WriteFrame(conn, protocol.Frame{Type: protocol.TypeHelloAck, Payload: payload}); err != nil {
-			return peer, nil, nil, false, err
+			return peer, nil, nil, false, false, err
 		}
 		select {
 		case allowed = <-wait:
@@ -412,12 +536,12 @@ func serverHandshake(conn net.Conn, sec *secret.Secret, me HandshakeInfo, approv
 		ack := protocol.HelloAck{Accepted: false, Reason: reason}
 		payload, _ := protocol.MarshalJSON(ack)
 		protocol.WriteFrame(conn, protocol.Frame{Type: protocol.TypeHelloAck, Payload: payload})
-		return peer, nil, nil, false, fmt.Errorf("%w: %s", ErrHandshakeFailed, reason)
+		return peer, nil, nil, false, false, fmt.Errorf("%w: %s", ErrHandshakeFailed, reason)
 	}
 
 	nonce, err := secret.Nonce()
 	if err != nil {
-		return peer, nil, nil, false, err
+		return peer, nil, nil, false, false, err
 	}
 	ack := protocol.HelloAck{
 		Accepted:    true,
@@ -432,12 +556,12 @@ func serverHandshake(conn net.Conn, sec *secret.Secret, me HandshakeInfo, approv
 	}
 	payload, err := protocol.MarshalJSON(ack)
 	if err != nil {
-		return peer, nil, nil, false, err
+		return peer, nil, nil, false, false, err
 	}
 	if err := protocol.WriteFrame(conn, protocol.Frame{Type: protocol.TypeHelloAck, Payload: payload}); err != nil {
-		return peer, nil, nil, false, err
+		return peer, nil, nil, false, false, err
 	}
-	return peer, hello.Nonce, nonce, false, nil
+	return peer, hello.Nonce, nonce, false, false, nil
 }
 
 // Dial opens an encrypted session to a peer.
@@ -450,7 +574,7 @@ func Dial(ctx context.Context, addr string, sec *secret.Secret, me HandshakeInfo
 	if err != nil {
 		return nil, HandshakeInfo{}, fmt.Errorf("transport: dial %s: %w", addr, err)
 	}
-	peer, clientNonce, serverNonce, err := clientHandshake(conn, sec, me, onPending)
+	peer, clientNonce, serverNonce, err := clientHandshake(ctx, conn, sec, me, onPending)
 	if err != nil {
 		conn.Close()
 		// Keep the peer: a key mismatch still tells the caller which node
@@ -473,12 +597,17 @@ func Dial(ctx context.Context, addr string, sec *secret.Secret, me HandshakeInfo
 // instead; Accept then returns a nil session and ErrPaired, and the caller
 // should not use the connection.
 func Accept(conn net.Conn, sec *secret.Secret, me HandshakeInfo, approve ApprovalFunc, pairing *PairingOffer) (*Session, HandshakeInfo, error) {
-	peer, clientNonce, serverNonce, paired, err := serverHandshake(conn, sec, me, approve, pairing)
+	peer, clientNonce, serverNonce, paired, probed, err := serverHandshake(conn, sec, me, approve, pairing)
 	if err != nil {
 		return nil, peer, err
 	}
 	if paired {
 		return nil, peer, ErrPaired
+	}
+	if probed {
+		// The peer only wanted to know who is here. It has the answer and
+		// will hang up; there is no session to build.
+		return nil, peer, ErrProbed
 	}
 	s, err := newSession(conn, sec, false, clientNonce, serverNonce)
 	if err != nil {
@@ -528,7 +657,7 @@ func DialPairing(ctx context.Context, addr string, me HandshakeInfo, onPending f
 	if frame.Type != protocol.TypeHelloAck {
 		return "", HandshakeInfo{}, fmt.Errorf("%w: unexpected frame %s", ErrHandshakeFailed, frame.Type)
 	}
-	ack, err := readHelloAck(conn, frame, onPending)
+	ack, err := readHelloAck(ctx, conn, frame, onPending)
 	if err != nil {
 		return "", HandshakeInfo{}, err
 	}

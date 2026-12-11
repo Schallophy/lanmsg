@@ -17,7 +17,11 @@ import (
 // mDNS and broadcast cannot reach a tailnet: the interface is a /32
 // point-to-point link with no broadcast address, and multicast is blocked.
 // The tailnet's own node list is what is left, and a node there is found by
-// dialling it. This is the same handshake a typed address uses.
+// probing it.
+//
+// The probe only identifies the node. Connecting to it is the ordinary
+// path's job, which is what keeps the probe from asking the far side's
+// user for approval.
 func TestProbeFindsANodeOnTheTailnet(t *testing.T) {
 	sec, err := secret.New()
 	if err != nil {
@@ -66,32 +70,48 @@ func TestProbeFindsANodeOnTheTailnet(t *testing.T) {
 	defer cancel()
 	guest.probeTailscalePeer(ctx, tailscale.Peer{IP: "127.0.0.1", Host: "tailnet-host", Online: true}, guest.port)
 
-	// The host must now be in the guest's peer list, connected.
+	// The host must now be in the guest's peer list, with the address the
+	// sweep will use to reach it.
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		peers := guest.Peers()
-		for _, p := range peers {
-			if p.ID == host.id.NodeID && p.Status == StatusConnected {
-				return
+		for _, p := range guest.Peers() {
+			if p.ID != host.id.NodeID {
+				continue
 			}
+			if p.Address != "127.0.0.1:"+port {
+				t.Fatalf("the peer is at %q, want the tailnet address", p.Address)
+			}
+			if p.Name != "tailnet-host" {
+				t.Errorf("the peer's name is %q", p.Name)
+			}
+			return
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	t.Fatalf("the tailnet node never appeared as connected: %+v", guest.Peers())
+	t.Fatalf("the tailnet node was never found: %+v", guest.Peers())
 }
 
-// TestProbeRegistersAKeyMismatchPeer checks that a node in another log is
+// TestProbeFindsANodeInAnotherLog checks that a node in a different log is
 // still recognised.
 //
-// A key mismatch means the far side runs lanmsg but holds a different
-// secret. That is a node to join or be joined by, not a reason to pretend it
-// is not there.
-func TestProbeRegistersAKeyMismatchPeer(t *testing.T) {
+// A probe answers before the secret is checked, so a node in another log
+// identifies itself without either side asking a user anything. That is
+// what makes the join rules work later: the side with less history asks to
+// join, and the far side's user is asked once, about joining.
+func TestProbeFindsANodeInAnotherLog(t *testing.T) {
 	mySecret, _ := secret.New()
 	theirSecret, _ := secret.New()
 
 	host, _ := newNodeWithSecret(t, theirSecret)
 	guest, _ := newNodeWithSecret(t, mySecret)
+
+	// The far side would ask its user before handing anything over. A
+	// probe must not make it do that.
+	asked := make(chan struct{}, 4)
+	host.SetApprovalHandler(func(view PeerView) ApprovalDecision {
+		asked <- struct{}{}
+		return ApprovalAllow
+	})
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -107,11 +127,10 @@ func TestProbeRegistersAKeyMismatchPeer(t *testing.T) {
 				return
 			}
 			go func(conn net.Conn) {
-				// The far side holds another key, so it answers with a
-				// pairing offer rather than a session.
 				transport.Accept(conn, theirSecret, transport.HandshakeInfo{
-					NodeID: host.id.NodeID,
-					Name:   "other-log",
+					NodeID:  host.id.NodeID,
+					Name:    "other-log",
+					Records: 7,
 				}, nil, &transport.PairingOffer{
 					Invite:  theirSecret.InviteCode(),
 					Records: 7,
@@ -132,14 +151,21 @@ func TestProbeRegistersAKeyMismatchPeer(t *testing.T) {
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		for _, p := range guest.Peers() {
-			if p.ID == host.id.NodeID {
-				// It is known, with the other side's record count, so the
-				// usual rules can decide who joins whom.
-				if p.Records != 7 {
-					t.Fatalf("the peer's record count is %d, want 7", p.Records)
-				}
-				return
+			if p.ID != host.id.NodeID {
+				continue
 			}
+			// The other side's record count is known, so the usual rules
+			// can decide who joins whom.
+			if p.Records != 7 {
+				t.Fatalf("the peer's record count is %d, want 7", p.Records)
+			}
+			// And the far side's user was never asked.
+			select {
+			case <-asked:
+				t.Fatal("the probe made the far side ask its user")
+			default:
+			}
+			return
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
@@ -180,6 +206,7 @@ func TestProbeSkipsSelf(t *testing.T) {
 	guest.registerTailscalePeer(
 		tailscale.Peer{IP: "127.0.0.1", Online: true},
 		transport.HandshakeInfo{NodeID: guest.id.NodeID, Name: "me"},
+		51999,
 	)
 	if peers := guest.Peers(); len(peers) != 0 {
 		t.Fatalf("the node registered itself: %+v", peers)
@@ -239,6 +266,7 @@ func TestSessionAddressMatchesWhatProbeDials(t *testing.T) {
 	guest.registerTailscalePeer(
 		tailscale.Peer{IP: "100.64.0.7", Online: true},
 		transport.HandshakeInfo{NodeID: "peer1", Name: "box", Fingerprint: "fp"},
+		51999,
 	)
 
 	guest.mu.RLock()
@@ -248,5 +276,33 @@ func TestSessionAddressMatchesWhatProbeDials(t *testing.T) {
 	want := "100.64.0.7:51999"
 	if got != want {
 		t.Fatalf("the peer is remembered at %q, the sweep dials %q", got, want)
+	}
+}
+
+// TestTheProbedPortIsTheOneRemembered checks that a peer is reached at the
+// port the probe dialled.
+//
+// This was a real bug: the peer was remembered at this node's own port, so
+// the connect loop dialled the wrong address and the node was never
+// reached. It only showed on a tailnet, where the address comes from the
+// probe rather than from an announcement.
+func TestTheProbedPortIsTheOneRemembered(t *testing.T) {
+	sec, _ := secret.New()
+	guest, _ := newNodeWithSecret(t, sec)
+	// This node listens on 53091 but the peer is on 53092.
+	guest.port = 53091
+
+	guest.registerTailscalePeer(
+		tailscale.Peer{IP: "100.64.0.7", Online: true},
+		transport.HandshakeInfo{NodeID: "peer1", Name: "box"},
+		53092,
+	)
+
+	guest.mu.RLock()
+	got := guest.peers["peer1"].address
+	guest.mu.RUnlock()
+
+	if got != "100.64.0.7:53092" {
+		t.Fatalf("the peer is remembered at %q, want the port the probe dialled", got)
 	}
 }

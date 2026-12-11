@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"errors"
 	"strconv"
 	"time"
 
@@ -96,35 +95,36 @@ func (a *App) probeTailscalePeer(ctx context.Context, p tailscale.Peer, port int
 	dialCtx, cancel := context.WithTimeout(ctx, tailscale.ProbeTimeout)
 	defer cancel()
 
-	sess, peer, err := transport.Dial(dialCtx, addr, sec, transport.HandshakeInfo{
+	// A probe, not a connection: it asks who is there and hangs up. The far
+	// side is not asked to approve anything, because nothing is being
+	// joined. The node it found is registered, and the ordinary rules
+	// decide whether to pair with it or connect to it.
+	peer, err := transport.Probe(dialCtx, addr, sec, transport.HandshakeInfo{
 		NodeID:   a.nodeID(),
 		Name:     a.name,
 		Platform: hostPlatform(),
 		Records:  a.recordCount(),
-	}, nil)
+	})
 	if err != nil {
-		// A key mismatch still proves a lanmsg node is there: it is in a
-		// different log. Register it so the usual rules decide which side
-		// joins which.
-		if errors.Is(err, transport.ErrKeyMismatch) {
-			a.registerTailscalePeer(p, peer)
-		}
 		return
 	}
-	a.registerTailscalePeer(p, peer)
-	a.onSessionEstablished(peer.NodeID, sess, peer)
+	a.registerTailscalePeer(p, peer, port)
 }
 
 // registerTailscalePeer adds a node found on the tailnet to the peer list.
 //
 // The entry is the same shape mDNS produces, so everything downstream — the
 // connect loop, the pairing rules, the window — treats it identically.
-func (a *App) registerTailscalePeer(p tailscale.Peer, info transport.HandshakeInfo) {
+//
+// port is the port the probe dialled. It is not necessarily this node's own
+// port: the far side may listen elsewhere, and the address has to be the one
+// the probe actually reached.
+func (a *App) registerTailscalePeer(p tailscale.Peer, info transport.HandshakeInfo, port int) {
 	if info.NodeID == "" || info.NodeID == a.nodeID() {
 		return
 	}
 
-	addr := p.IP + ":" + strconv.Itoa(a.Port())
+	addr := p.IP + ":" + strconv.Itoa(port)
 	hasSecret := a.HasSecret()
 
 	a.mu.Lock()
